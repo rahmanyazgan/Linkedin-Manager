@@ -1,6 +1,140 @@
 package com.rahmanyazgan.linkedinmanager.ui
 
 object LinkedInJs {
+    const val SENT_PAGE_URL = "https://www.linkedin.com/mynetwork/invitation-manager/sent/"
+
+    const val CLICK_PENDING = """
+        (() => {
+            const root = document.querySelector('main section') || document.querySelector('main') || document;
+            const buttons = Array.from(root.querySelectorAll('button'));
+            const btn = buttons.find(b => {
+                const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+                const txt = (b.innerText || '').trim().toLowerCase();
+                return txt === 'beklemede' || txt === 'pending' ||
+                       txt === 'geri al' || txt === 'withdraw' ||
+                       aria.includes('beklemede') || aria.includes('pending') || aria.includes('withdraw');
+            });
+            if (!btn) return 'not_found';
+            btn.click();
+            return 'clicked';
+        })();
+    """
+
+    // Traverses main document, same-origin iframes (e.g. LinkedIn interop-iframe), and open shadow roots.
+    private const val SENT_PAGE_HELPERS = """
+        const normTxt = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u0131/g, 'i').toLowerCase().trim();
+        const normSlug = h => { try { h = decodeURIComponent(h); } catch (e) {} const m = (h || '').match(/\/in\/([^\/?#]+)/i); return m ? m[1].trim().toLowerCase() : ''; };
+        const getRoots = () => {
+            const roots = [], seen = new Set();
+            const walk = r => {
+                if (!r || seen.has(r)) return;
+                seen.add(r); roots.push(r);
+                for (const el of r.querySelectorAll('*')) {
+                    if (el.shadowRoot) walk(el.shadowRoot);
+                    if (el.tagName === 'IFRAME') { try { if (el.contentDocument) walk(el.contentDocument); } catch (e) {} }
+                }
+            };
+            walk(document);
+            return roots;
+        };
+        const isWd = b => {
+            if (!b || b.closest('.artdeco-modal, [role="dialog"], [role="alertdialog"], dialog')) return false;
+            const t = normTxt(b.innerText || b.textContent);
+            const a = normTxt(b.getAttribute('aria-label'));
+            return (t.length > 0 && t.length <= 35 && /^(withdraw|geri\s*cek|geri\s*al)${'$'}/.test(t)) ||
+                   /withdraw|geri\s*cek|geri\s*al/.test(a);
+        };
+        const getCards = () => {
+            const list = [], seenKeys = new Set();
+            for (const r of getRoots()) {
+                const rawBtns = Array.from(r.querySelectorAll('button, [role="button"], a')).filter(isWd);
+                const btns = rawBtns.filter(b => !rawBtns.some(other => other !== b && b.contains(other)));
+                for (const btn of btns) {
+                    let card = null, slug = '';
+                    for (let el = btn.parentElement, i = 0; el && el.tagName !== 'BODY' && el.tagName !== 'HTML' && i < 20; el = el.parentElement, i++) {
+                        const slugs = new Set(Array.from(el.querySelectorAll('a[href]')).map(a => normSlug(a.getAttribute('href'))).filter(Boolean));
+                        if (slugs.size === 1) { card = el; slug = [...slugs][0]; break; }
+                        if (slugs.size > 1) break;
+                    }
+                    if (!card) {
+                        card = btn.closest('li, [role="listitem"]');
+                        if (!card) {
+                            for (let el = btn.parentElement, i = 0; el && el.tagName !== 'BODY' && i < 12; el = el.parentElement, i++) {
+                                const lines = (el.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
+                                const wdCount = Array.from(el.querySelectorAll('button, [role="button"], a')).filter(isWd).length;
+                                if (wdCount > 1) break;
+                                if (lines.length >= 2) { card = el; break; }
+                            }
+                        }
+                    }
+                    if (!card) continue;
+                    const lines = (card.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
+                    const btnTxt = normTxt(btn.innerText || btn.textContent);
+                    const nameFromLink = slug ? Array.from(card.querySelectorAll('a[href]'))
+                        .filter(a => normSlug(a.getAttribute('href')) === slug)
+                        .map(a => (a.innerText || '').split('\n').map(s => s.trim()).find(Boolean) || '')
+                        .find(Boolean) : '';
+                    const name = nameFromLink || lines.find(l => normTxt(l) !== btnTxt && !/^(withdraw|geri\s*cek|geri\s*al)${'$'}/.test(normTxt(l))) || slug;
+                    const sent = lines.find(l => /sent|ago|gonderil|once|bugun|dun|today|yesterday/.test(normTxt(l)) && l !== name) || '';
+                    const key = slug || ('name:' + normTxt(name));
+                    if (!key || seenKeys.has(key)) continue;
+                    seenKeys.add(key);
+                    list.push({ slug, name, sent, el: card, btn });
+                }
+            }
+            return list;
+        };
+    """
+
+    const val CONFIRM_WITHDRAW_MODAL = "(() => {" + SENT_PAGE_HELPERS + """
+        for (const r of getRoots()) {
+            const modals = Array.from(r.querySelectorAll('.artdeco-modal, [role="dialog"], [role="alertdialog"], dialog'));
+            for (const modal of modals) {
+                const btns = Array.from(modal.querySelectorAll('button, [role="button"]'));
+                const confirmBtn = btns.find(b => {
+                    const t = normTxt(b.innerText || b.textContent);
+                    return ((t.includes('geri al') || t.includes('geri cek')) && !t.includes('iptal')) ||
+                           (t.includes('withdraw') && !t.includes('cancel'));
+                });
+                if (confirmBtn) { confirmBtn.click(); return 'confirmed'; }
+            }
+        }
+        return 'no_modal';
+    })();"""
+
+    const val SCRAPE_SENT = "(() => {" + SENT_PAGE_HELPERS + """
+        return JSON.stringify(getCards().map(c => ({ slug: c.slug, name: c.name, sent: c.sent })));
+    })();"""
+
+    const val LOAD_MORE_SENT = "(() => {" + SENT_PAGE_HELPERS + """
+        let clicked = false;
+        for (const r of getRoots()) {
+            try { if (r.defaultView) r.defaultView.scrollTo(0, r.body ? r.body.scrollHeight : 999999); } catch (e) {}
+            if (r.scrollingElement) r.scrollingElement.scrollTop = r.scrollingElement.scrollHeight;
+            for (const e of r.querySelectorAll('main, .scaffold-layout__main, .scaffold-finite-scroll, [role="main"], div')) {
+                if (e.scrollHeight > e.clientHeight + 80) e.scrollTop = e.scrollHeight;
+            }
+            const btn = Array.from(r.querySelectorAll('button, [role="button"]')).find(b => {
+                if (b.disabled || b.closest('.artdeco-modal, [role="dialog"]')) return false;
+                const t = normTxt(b.innerText || b.textContent);
+                const a = normTxt(b.getAttribute('aria-label'));
+                return /^(show more|load more|show more results|daha fazla goster|daha fazla yukle|daha fazla sonuc goster)${'$'}/.test(t) || a === 'next' || a === 'sonraki';
+            });
+            if (btn) { btn.click(); clicked = true; }
+        }
+        return clicked ? 'clicked' : 'scrolled';
+    })();"""
+
+    /** `__SLUG__` and `__NAME__` must be replaced with JSON-quoted strings. */
+    const val WITHDRAW_ON_SENT_PAGE = "(() => {" + SENT_PAGE_HELPERS + """
+        const targetSlug = __SLUG__, targetName = normTxt(__NAME__);
+        const card = getCards().find(c => (targetSlug && c.slug === targetSlug) || (targetName && normTxt(c.name) === targetName));
+        if (!card) return 'not_found';
+        card.btn.scrollIntoView({ block: 'center' });
+        card.btn.click();
+        return 'clicked';
+    })();"""
+
     const val EXTRACT_PROFILE = """
         (() => {
             const imgs = Array.from(document.querySelectorAll('img'));

@@ -213,6 +213,7 @@
 
                     <!-- Invitations Toolbar (visible on Invitations tab) -->
                     <WrapPanel x:Name="PanelInvToolbar" Grid.Row="1" Grid.RowSpan="2" Margin="0,0,0,8" VerticalAlignment="Center" Visibility="Collapsed">
+                        <Button x:Name="BtnSyncInvitations" Content="LinkedIn'den Senkronize Et" Click="BtnSyncInvitations_Click" Background="#7C3AED" Height="30" Margin="0,0,6,0"/>
                         <Button x:Name="BtnImportInvitations" Content="ZIP / CSV İçe Aktar" Click="BtnImportInvitations_Click" Background="#0F766E" Height="30" Margin="0,0,6,0"/>
                         <ComboBox x:Name="CmbInvFilter" Width="185" Height="30" SelectionChanged="CmbInvFilter_Changed" Margin="0,0,6,0"/>
                         <Button x:Name="BtnOpenSentPage" Content="Gönderilenler Sayfası" Click="BtnOpenSentPage_Click" Background="#0073B1" Height="30" Margin="0,0,6,0"/>

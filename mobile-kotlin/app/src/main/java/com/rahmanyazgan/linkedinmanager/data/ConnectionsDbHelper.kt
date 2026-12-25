@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class ConnectionsDbHelper(context: Context) :
-    SQLiteOpenHelper(context, "connections.db", null, 1) {
+    SQLiteOpenHelper(context, "connections.db", null, 2) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -43,9 +43,130 @@ class ConnectionsDbHelper(context: Context) :
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS IX_Connections_Status ON Connections(Status);")
+        createInvitationsTable(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = createInvitationsTable(db)
+
+    private fun createInvitationsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS Invitations (
+                Key TEXT PRIMARY KEY,
+                Direction TEXT NOT NULL DEFAULT '',
+                PersonName TEXT NOT NULL DEFAULT '',
+                ProfileUrl TEXT NOT NULL DEFAULT '',
+                SentAtRaw TEXT NOT NULL DEFAULT '',
+                SentTicks INTEGER NOT NULL DEFAULT 0,
+                Message TEXT NOT NULL DEFAULT '',
+                Status INTEGER NOT NULL DEFAULT 0
+            );
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS IX_Invitations_Direction ON Invitations(Direction);")
+    }
+
+    suspend fun loadInvitations(): List<InvitationItem> = withContext(Dispatchers.IO) {
+        val list = ArrayList<InvitationItem>()
+        readableDatabase.rawQuery(
+            "SELECT Key, Direction, PersonName, ProfileUrl, SentAtRaw, SentTicks, Message, Status FROM Invitations ORDER BY SentTicks DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    InvitationItem(
+                        key = c.getString(0),
+                        direction = c.getString(1),
+                        personName = c.getString(2),
+                        profileUrl = c.getString(3),
+                        sentAtRaw = c.getString(4),
+                        sentTicks = c.getLong(5),
+                        message = c.getString(6),
+                        status = InvitationStatus.fromCode(c.getInt(7))
+                    )
+                )
+            }
+        }
+        list
+    }
+
+    private fun transaction(block: SQLiteDatabase.() -> Unit) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.block()
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun SQLiteDatabase.insertInvitation(inv: InvitationItem): Boolean = insertWithOnConflict(
+        "Invitations", null,
+        ContentValues().apply {
+            put("Key", inv.key)
+            put("Direction", inv.direction)
+            put("PersonName", inv.personName)
+            put("ProfileUrl", inv.profileUrl)
+            put("SentAtRaw", inv.sentAtRaw)
+            put("SentTicks", inv.sentTicks)
+            put("Message", inv.message)
+            put("Status", InvitationStatus.PENDING.code)
+        },
+        SQLiteDatabase.CONFLICT_IGNORE
+    ) != -1L
+
+    /** Inserts new invitations; existing rows get refreshed details but keep their Status. Returns (added, updated). */
+    suspend fun importInvitations(items: List<InvitationItem>): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        var added = 0
+        var updated = 0
+        transaction {
+            for (inv in items) {
+                if (insertInvitation(inv)) { added++; continue }
+                execSQL(
+                    "UPDATE Invitations SET PersonName = ?, ProfileUrl = ?, SentAtRaw = ?, SentTicks = ?, Message = ? WHERE Key = ?",
+                    arrayOf(inv.personName, inv.profileUrl, inv.sentAtRaw, inv.sentTicks, inv.message, inv.key)
+                )
+                updated++
+            }
+        }
+        added to updated
+    }
+
+    /** Upserts live-scraped pending sent invitations; outgoing pending rows no longer on LinkedIn become Closed. Returns (added, closed). */
+    suspend fun syncLiveSentInvitations(live: List<InvitationItem>): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        var added = 0
+        val pendingKeys = HashSet<String>()
+        transaction {
+            rawQuery("SELECT Key FROM Invitations WHERE Direction = 'OUTGOING' AND Status = 0", null).use { c ->
+                while (c.moveToNext()) pendingKeys.add(c.getString(0))
+            }
+            for (inv in live) {
+                pendingKeys.remove(inv.key)
+                if (insertInvitation(inv)) { added++; continue }
+                execSQL(
+                    """
+                    UPDATE Invitations SET
+                        PersonName = CASE WHEN ? != '' THEN ? ELSE PersonName END,
+                        ProfileUrl = ?,
+                        SentAtRaw = CASE WHEN SentTicks = 0 THEN ? ELSE SentAtRaw END,
+                        SentTicks = CASE WHEN SentTicks = 0 THEN ? ELSE SentTicks END,
+                        Status = 0
+                    WHERE Key = ?
+                    """.trimIndent(),
+                    arrayOf(inv.personName, inv.personName, inv.profileUrl, inv.sentAtRaw, inv.sentTicks, inv.key)
+                )
+            }
+            for (k in pendingKeys) execSQL("UPDATE Invitations SET Status = 2 WHERE Key = ?", arrayOf(k))
+        }
+        added to pendingKeys.size
+    }
+
+    suspend fun updateInvitationStatus(keys: Collection<String>, status: InvitationStatus) = withContext(Dispatchers.IO) {
+        transaction {
+            for (k in keys) execSQL("UPDATE Invitations SET Status = ? WHERE Key = ?", arrayOf<Any>(status.code, k))
+        }
+    }
 
     suspend fun loadAll(): List<ConnectionItem> = withContext(Dispatchers.IO) {
         val db = readableDatabase

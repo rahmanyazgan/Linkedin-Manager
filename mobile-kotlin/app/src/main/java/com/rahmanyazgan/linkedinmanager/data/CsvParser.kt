@@ -1,10 +1,14 @@
 package com.rahmanyazgan.linkedinmanager.data
 
+import android.net.Uri
 import java.io.InputStream
 import java.net.URLDecoder
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.zip.ZipInputStream
 
 object CsvParser {
     private val dateFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
@@ -207,6 +211,88 @@ object CsvParser {
                     }
                 }
             }
+        }
+    }
+
+    private val invitationFormats = listOf("M/d/yy, h:mm a", "M/d/yyyy, h:mm a", "yyyy-MM-dd HH:mm:ss")
+        .map { DateTimeFormatter.ofPattern(it, Locale.ENGLISH) }
+    private val shortDateFmt = DateTimeFormatter.ofPattern("dd.MM.yyyy")
+
+    /** .NET DateTime ticks, so SentTicks stays compatible with the desktop app's database. */
+    private fun toTicks(dt: LocalDateTime): Long = (dt.toEpochSecond(ZoneOffset.UTC) + 62_135_596_800L) * 10_000_000L
+
+    /** Parses LinkedIn's Invitations.csv, either directly or from inside a LinkedIn export .zip. */
+    fun parseInvitations(bytes: ByteArray): List<InvitationItem> {
+        val input: InputStream = if (bytes.size > 1 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
+            val zip = ZipInputStream(bytes.inputStream())
+            generateSequence { zip.nextEntry }
+                .firstOrNull { it.name.substringAfterLast('/').equals("Invitations.csv", ignoreCase = true) }
+                ?: return emptyList()
+            zip
+        } else bytes.inputStream()
+
+        val rows = readCsvRecords(input)
+        if (rows.size <= 1) return emptyList()
+        val h = rows[0]
+        val cFrom = findCol(h, "From")
+        val cTo = findCol(h, "To")
+        val cSent = findCol(h, "Sent At")
+        val cMsg = findCol(h, "Message")
+        val cDir = findCol(h, "Direction")
+        val cInviter = findCol(h, "inviterProfileUrl")
+        val cInvitee = findCol(h, "inviteeProfileUrl")
+
+        val byKey = HashMap<String, InvitationItem>()
+        for (i in 1 until rows.size) {
+            val r = rows[i]
+            val dir = getCol(r, cDir).uppercase(Locale.ROOT)
+            if (dir != "OUTGOING" && dir != "INCOMING") continue
+            val out = dir == "OUTGOING"
+            val person = getCol(r, if (out) cTo else cFrom)
+            val url = getCol(r, if (out) cInvitee else cInviter)
+            if (person.isBlank() && url.isBlank()) continue
+            val sentAt = getCol(r, cSent)
+            val slug = normalizeProfileSlug(url)
+            val key = "$dir:${slug.ifEmpty { "${person.lowercase(Locale.ROOT)}_$sentAt" }}"
+            val ticks = invitationFormats.firstNotNullOfOrNull { f ->
+                runCatching { toTicks(LocalDateTime.parse(sentAt, f)) }.getOrNull()
+            } ?: 0L
+            val existing = byKey[key]
+            if (existing == null || ticks >= existing.sentTicks) {
+                byKey[key] = InvitationItem(key, dir, person, url, sentAt, ticks, getCol(r, cMsg))
+            }
+        }
+        return byKey.values.sortedByDescending { it.sentTicks }
+    }
+
+    /** Builds a pending outgoing invitation from a card scraped on LinkedIn's Sent page. */
+    fun liveSentInvitation(slug: String, name: String, sentText: String): InvitationItem {
+        val date = estimateSentDate(sentText)
+        val cleanName = name.ifBlank { slug }
+        val key = if (slug.isNotEmpty()) "OUTGOING:$slug" else "OUTGOING:name:${cleanName.lowercase(Locale.ROOT)}"
+        return InvitationItem(
+            key = key,
+            direction = "OUTGOING",
+            personName = cleanName,
+            profileUrl = if (slug.isNotEmpty()) "https://www.linkedin.com/in/${Uri.encode(slug)}/" else "",
+            sentAtRaw = date.format(shortDateFmt),
+            sentTicks = toTicks(date.atStartOfDay())
+        )
+    }
+
+    /** Approximates an absolute date from LinkedIn's relative text ("Sent 3 weeks ago" / "3 hafta önce gönderildi"). */
+    private fun estimateSentDate(text: String): LocalDate {
+        val t = text.lowercase(Locale.ROOT)
+        val today = LocalDate.now()
+        val m = Regex("""(\d+)\s*(minute|dakika|hour|saat|day|gün|week|hafta|month|ay|year|yıl)""").find(t)
+            ?: return if ("yesterday" in t || "dün" in t) today.minusDays(1) else today
+        val n = m.groupValues[1].toLong()
+        return when (m.groupValues[2]) {
+            "day", "gün" -> today.minusDays(n)
+            "week", "hafta" -> today.minusWeeks(n)
+            "month", "ay" -> today.minusMonths(n)
+            "year", "yıl" -> today.minusYears(n)
+            else -> today
         }
     }
 

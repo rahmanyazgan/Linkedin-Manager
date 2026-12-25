@@ -5,6 +5,7 @@ Android tabletler (`smallestScreenWidthDp >= 600`, yatay geniş ekran) için gel
 - **Paket / Application ID:** `com.rahmanyazgan.linkedinmanager`
 - **Dil Desteği:** Türkçe / İngilizce (`TR` / `EN`) anlık geçiş
 - **3 Panelli Tablet Arayüzü:** Sol filtre paneli + orta sanallaştırılmış liste (`LazyColumn`) + sağ yerleşik LinkedIn `WebView` önizleme
+- **Davetiyeler & Canlı Senkronizasyon:** `Gönderilenler` sayfasından canlı davetiye tarama, LinkedIn ZIP/CSV içe aktarma, tekli ve kuyruklu `Geri Al / Withdraw` otomasyonu
 
 ## Release APK Derleme
 

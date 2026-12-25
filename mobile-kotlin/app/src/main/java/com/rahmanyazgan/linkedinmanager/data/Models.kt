@@ -95,6 +95,40 @@ data class FilterResult(
     val remove: Int = 0
 )
 
+enum class InvitationStatus(val code: Int) {
+    PENDING(0),
+    WITHDRAWN(1),
+    CLOSED(2); // no longer listed on LinkedIn's Sent page (accepted, declined or expired)
+
+    companion object {
+        fun fromCode(code: Int): InvitationStatus = entries.firstOrNull { it.code == code } ?: PENDING
+    }
+}
+
+data class InvitationItem(
+    val key: String,
+    val direction: String, // "OUTGOING" or "INCOMING"
+    val personName: String,
+    val profileUrl: String,
+    val sentAtRaw: String = "",
+    val sentTicks: Long = 0L,
+    val message: String = "",
+    val status: InvitationStatus = InvitationStatus.PENDING,
+    val isConnected: Boolean = false
+) {
+    val isOutgoing: Boolean get() = direction.equals("OUTGOING", ignoreCase = true)
+    val isPendingSent: Boolean get() = isOutgoing && !isConnected && status == InvitationStatus.PENDING
+
+    fun directionLabel(): String = if (isOutgoing) Loc.s("Gönderilen", "Sent") else Loc.s("Alınan", "Received")
+
+    fun statusLabel(): String = when {
+        status == InvitationStatus.WITHDRAWN -> Loc.s("İptal Edildi", "Withdrawn")
+        isConnected -> Loc.s("Bağlantı Oldu", "Connected")
+        status == InvitationStatus.CLOSED -> Loc.s("Artık Beklemiyor", "No Longer Pending")
+        else -> Loc.s("Bekliyor", "Pending")
+    }
+}
+
 data class InteractionStats(
     var messageCount: Int = 0,
     var lastMessageDate: String = "",

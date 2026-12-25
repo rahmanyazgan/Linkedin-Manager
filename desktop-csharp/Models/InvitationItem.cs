@@ -7,7 +7,8 @@ namespace LinkedInManager.Models;
 public enum InvitationStatus
 {
     Pending = 0,
-    Withdrawn = 1
+    Withdrawn = 1,
+    Closed = 2 // no longer listed on LinkedIn's Sent page (accepted, declined or expired)
 }
 
 public class InvitationItem : INotifyPropertyChanged
@@ -47,6 +48,7 @@ public class InvitationItem : INotifyPropertyChanged
     public string StatusLabel => Status switch
     {
         InvitationStatus.Withdrawn => Loc.S("İptal Edildi", "Withdrawn"),
+        InvitationStatus.Closed => IsConnected ? Loc.S("Bağlantı Oldu", "Connected") : Loc.S("Artık Beklemiyor", "No Longer Pending"),
         _ => IsConnected ? Loc.S("Bağlantı Oldu", "Connected") : Loc.S("Bekliyor", "Pending")
     };
 

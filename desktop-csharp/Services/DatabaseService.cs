@@ -316,6 +316,73 @@ public class DatabaseService
             return list;
         }, ct);
 
+    /// <summary>Upserts live-scraped pending sent invitations; outgoing pending rows no longer on LinkedIn become Closed.</summary>
+    public Task<(int Added, int Closed)> SyncLiveSentInvitationsAsync(IReadOnlyCollection<InvitationItem> live, CancellationToken ct = default) =>
+        RunWriteAsync(() =>
+        {
+            using var conn = OpenConnection();
+            using var tx = conn.BeginTransaction();
+
+            var pendingKeys = new HashSet<string>(StringComparer.Ordinal);
+            var allKeys = new HashSet<string>(StringComparer.Ordinal);
+            using (var q = conn.CreateCommand())
+            {
+                q.Transaction = tx;
+                q.CommandText = "SELECT Key, Status FROM Invitations WHERE Direction = 'OUTGOING';";
+                using var r = q.ExecuteReader();
+                while (r.Read())
+                {
+                    allKeys.Add(r.GetString(0));
+                    if (r.GetInt32(1) == (int)InvitationStatus.Pending) pendingKeys.Add(r.GetString(0));
+                }
+            }
+
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+                INSERT INTO Invitations (Key, Direction, PersonName, ProfileUrl, SentAtRaw, SentTicks, Message, Status)
+                VALUES ($key, 'OUTGOING', $name, $url, $sent, $ticks, '', 0)
+                ON CONFLICT(Key) DO UPDATE SET
+                    PersonName = CASE WHEN excluded.PersonName != '' THEN excluded.PersonName ELSE PersonName END,
+                    ProfileUrl = excluded.ProfileUrl,
+                    SentAtRaw = CASE WHEN SentTicks = 0 THEN excluded.SentAtRaw ELSE SentAtRaw END,
+                    SentTicks = CASE WHEN SentTicks = 0 THEN excluded.SentTicks ELSE SentTicks END,
+                    Status = 0;
+            ";
+            var pKey = cmd.Parameters.Add("$key", SqliteType.Text);
+            var pName = cmd.Parameters.Add("$name", SqliteType.Text);
+            var pUrl = cmd.Parameters.Add("$url", SqliteType.Text);
+            var pSent = cmd.Parameters.Add("$sent", SqliteType.Text);
+            var pTicks = cmd.Parameters.Add("$ticks", SqliteType.Integer);
+
+            int added = 0;
+            foreach (var inv in live)
+            {
+                ct.ThrowIfCancellationRequested();
+                pKey.Value = inv.Key;
+                pName.Value = inv.PersonName;
+                pUrl.Value = inv.ProfileUrl;
+                pSent.Value = inv.SentAtRaw;
+                pTicks.Value = inv.SentTicks;
+                cmd.ExecuteNonQuery();
+                if (!allKeys.Contains(inv.Key)) added++;
+                pendingKeys.Remove(inv.Key);
+            }
+
+            using var close = conn.CreateCommand();
+            close.Transaction = tx;
+            close.CommandText = "UPDATE Invitations SET Status = 2 WHERE Key = $key;";
+            var pClose = close.Parameters.Add("$key", SqliteType.Text);
+            foreach (var k in pendingKeys)
+            {
+                pClose.Value = k;
+                close.ExecuteNonQuery();
+            }
+
+            tx.Commit();
+            return (added, pendingKeys.Count);
+        }, ct);
+
     public Task UpdateInvitationStatusAsync(IEnumerable<string> keys, InvitationStatus status, CancellationToken ct = default)
     {
         var keyList = keys.ToList();

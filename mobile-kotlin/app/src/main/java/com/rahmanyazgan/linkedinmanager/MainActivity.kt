@@ -69,6 +69,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rahmanyazgan.linkedinmanager.data.ConnectionItem
 import com.rahmanyazgan.linkedinmanager.data.ConnectionStatus
+import com.rahmanyazgan.linkedinmanager.data.CsvParser
+import com.rahmanyazgan.linkedinmanager.data.InvitationItem
+import com.rahmanyazgan.linkedinmanager.data.InvitationStatus
 import com.rahmanyazgan.linkedinmanager.data.Loc
 import com.rahmanyazgan.linkedinmanager.ui.LinkedInJs
 import com.rahmanyazgan.linkedinmanager.ui.MainViewModel
@@ -77,6 +80,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import kotlin.coroutines.resume
@@ -138,6 +142,9 @@ private fun TabletRootScreen(vm: MainViewModel) {
     val scope = rememberCoroutineScope()
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var queueJob by remember { mutableStateOf<Job?>(null) }
+    var invSyncJob by remember { mutableStateOf<Job?>(null) }
+    var withdrawJob by remember { mutableStateOf<Job?>(null) }
+    var pendingWithdrawTargets by remember { mutableStateOf<List<InvitationItem>?>(null) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
     var exportFullBackup by remember { mutableStateOf(false) }
@@ -147,6 +154,10 @@ private fun TabletRootScreen(vm: MainViewModel) {
     val importConnectionsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) vm.importConnectionsCsv(uri) }
+
+    val importInvitationsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) vm.importInvitations(uri) }
 
     val importInteractionsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -191,6 +202,77 @@ private fun TabletRootScreen(vm: MainViewModel) {
         val modalRes = evalJsSuspend(wv, LinkedInJs.CONFIRM_MODAL)
         if (modalRes == "no_confirm_btn") return false
         vm.markRemovedFromWebView(item.key)
+        return true
+    }
+
+    suspend fun ensureSentPage(wv: WebView) {
+        if ((wv.url ?: "").contains("invitation-manager/sent", ignoreCase = true)) return
+        vm.activePreviewItem = null
+        wv.loadUrl(LinkedInJs.SENT_PAGE_URL)
+        delay(3000)
+    }
+
+    suspend fun scrapeSentInvitations(wv: WebView): List<InvitationItem> {
+        val found = LinkedHashMap<String, InvitationItem>()
+        vm.activePreviewItem = null
+        if ((wv.url ?: "").contains("invitation-manager/sent", ignoreCase = true)) {
+            evalJsSuspend(wv, "(() => { window.scrollTo(0, 0); return 'ok'; })();")
+            delay(800)
+        } else {
+            wv.loadUrl(LinkedInJs.SENT_PAGE_URL)
+            delay(3000)
+        }
+        var idle = 0
+        for (round in 0 until 400) {
+            val before = found.size
+            val raw = evalJsSuspend(wv, LinkedInJs.SCRAPE_SENT)
+            val arr = runCatching { JSONArray(raw.ifBlank { "[]" }) }.getOrDefault(JSONArray())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val slug = o.optString("slug", "")
+                val name = o.optString("name", slug)
+                if (slug.isEmpty() && name.isBlank()) continue
+                val item = CsvParser.liveSentInvitation(slug, name, o.optString("sent", ""))
+                if (item.key !in found) found[item.key] = item
+            }
+            vm.invSyncCount = found.size
+            idle = if (found.size > before) 0 else idle + 1
+            val maxIdle = if (found.isEmpty()) 5 else 3
+            if (idle >= maxIdle) break
+            evalJsSuspend(wv, LinkedInJs.LOAD_MORE_SENT)
+            delay(1800)
+        }
+        return found.values.toList()
+    }
+
+    suspend fun withdrawSingleInWebView(wv: WebView, inv: InvitationItem): Boolean {
+        vm.activePreviewItem = null
+        vm.activeInvitation = inv
+        ensureSentPage(wv)
+        val slug = CsvParser.normalizeProfileSlug(inv.profileUrl)
+        val js = LinkedInJs.WITHDRAW_ON_SENT_PAGE
+            .replace("__SLUG__", JSONObject.quote(slug))
+            .replace("__NAME__", JSONObject.quote(inv.personName))
+        var clicked = false
+        for (i in 0 until 15) {
+            if (evalJsSuspend(wv, js) == "clicked") { clicked = true; break }
+            evalJsSuspend(wv, LinkedInJs.LOAD_MORE_SENT)
+            delay(1500)
+        }
+        if (!clicked) {
+            if (inv.profileUrl.isBlank()) return false
+            wv.loadUrl(inv.profileUrl)
+            delay(2400)
+            if (evalJsSuspend(wv, LinkedInJs.CLICK_PENDING) != "clicked") return false
+        }
+        delay(800)
+        var modalRes = evalJsSuspend(wv, LinkedInJs.CONFIRM_WITHDRAW_MODAL)
+        if (modalRes != "confirmed") {
+            delay(600)
+            modalRes = evalJsSuspend(wv, LinkedInJs.CONFIRM_WITHDRAW_MODAL)
+        }
+        if (modalRes == "no_confirm_btn") return false
+        vm.markInvitationWithdrawn(inv.key)
         return true
     }
 
@@ -313,21 +395,26 @@ private fun TabletRootScreen(vm: MainViewModel) {
         val res = vm.filterResult
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             StatCard(Loc.s("Aktif Bağlantı", "Active"), res.active, Color(0xFF0A66C2), Modifier.weight(1f)) {
+                vm.showingInvitationsTab = false
                 vm.updateFilter { it.copy(showingRemovedTab = false, statusIndex = 0) }
             }
             StatCard(Loc.s("Kaldırılanlar", "Removed"), res.removed, Color(0xFF6D28D9), Modifier.weight(1f)) {
+                vm.showingInvitationsTab = false
                 vm.updateFilter { it.copy(showingRemovedTab = true) }
             }
             StatCard(Loc.s("Kalsın", "Keep"), res.keep, Color(0xFF057642), Modifier.weight(1f)) {
+                vm.showingInvitationsTab = false
                 vm.updateFilter { it.copy(showingRemovedTab = false, statusIndex = 2) }
             }
             StatCard(Loc.s("İncele", "Review"), res.review, Color(0xFFD97706), Modifier.weight(1f)) {
+                vm.showingInvitationsTab = false
                 vm.updateFilter { it.copy(showingRemovedTab = false, statusIndex = 3) }
             }
             StatCard(Loc.s("Silinecek", "To Remove"), res.remove, Color(0xFFCC1016), Modifier.weight(1f)) {
+                vm.showingInvitationsTab = false
                 vm.updateFilter { it.copy(showingRemovedTab = false, statusIndex = 4) }
             }
-            StatCard(Loc.s("Görünen", "Visible"), res.filtered.size, Color(0xFF4F46E5), Modifier.weight(1f)) {}
+            StatCard(Loc.s("Görünen", "Visible"), if (vm.showingInvitationsTab) vm.filteredInvitations.size else res.filtered.size, Color(0xFF4F46E5), Modifier.weight(1f)) {}
         }
 
         Spacer(Modifier.height(8.dp))
@@ -432,31 +519,214 @@ private fun TabletRootScreen(vm: MainViewModel) {
             ) {
                 Column(modifier = Modifier.padding(10.dp).fillMaxSize()) {
                     // Equal-sized Tab Switcher + Permanent Delete
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val onRemoved = vm.filterState.showingRemovedTab
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        val onInv = vm.showingInvitationsTab
+                        val onRemoved = !onInv && vm.filterState.showingRemovedTab
+                        val onActive = !onInv && !onRemoved
                         CompactBtn(
                             text = Loc.s("Aktif (${res.active})", "Active (${res.active})"),
-                            bg = if (!onRemoved) Color(0xFF0A66C2) else Color(0xFFE5E7EB),
-                            fg = if (!onRemoved) Color.White else Color(0xFF374151),
+                            bg = if (onActive) Color(0xFF0A66C2) else Color(0xFFE5E7EB),
+                            fg = if (onActive) Color.White else Color(0xFF374151),
                             modifier = Modifier.weight(1f)
-                        ) { vm.updateFilter { it.copy(showingRemovedTab = false) } }
+                        ) {
+                            vm.showingInvitationsTab = false
+                            vm.updateFilter { it.copy(showingRemovedTab = false) }
+                        }
 
                         CompactBtn(
                             text = Loc.s("Kaldırılan (${res.removed})", "Removed (${res.removed})"),
                             bg = if (onRemoved) Color(0xFF6D28D9) else Color(0xFFE5E7EB),
                             fg = if (onRemoved) Color.White else Color(0xFF374151),
                             modifier = Modifier.weight(1f)
-                        ) { vm.updateFilter { it.copy(showingRemovedTab = true) } }
+                        ) {
+                            vm.showingInvitationsTab = false
+                            vm.updateFilter { it.copy(showingRemovedTab = true) }
+                        }
+
+                        CompactBtn(
+                            text = Loc.s("Davetiyeler (${vm.pendingSentCount})", "Invitations (${vm.pendingSentCount})"),
+                            bg = if (onInv) Color(0xFF0F766E) else Color(0xFFE5E7EB),
+                            fg = if (onInv) Color.White else Color(0xFF374151),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            vm.showingInvitationsTab = true
+                            vm.applyInvitationsFilter()
+                        }
 
                         CompactBtn(
                             text = Loc.s("DB'den Sil", "Purge DB"),
                             bg = Color(0xFF374151),
                             modifier = Modifier.weight(1f)
-                        ) { if (vm.getTargetItems().isNotEmpty()) showDeleteDialog = true }
+                        ) { if (!vm.showingInvitationsTab && vm.getTargetItems().isNotEmpty()) showDeleteDialog = true }
                     }
 
                     Spacer(Modifier.height(6.dp))
 
+                    if (vm.showingInvitationsTab) {
+                        // Invitations Toolbar
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CompactBtn(
+                                text = if (vm.isInvSyncRunning) Loc.s("Durdur (${vm.invSyncCount})", "Stop (${vm.invSyncCount})")
+                                       else Loc.s("LinkedIn'den Senkronize Et", "Sync LinkedIn"),
+                                bg = Color(0xFF7C3AED)
+                            ) {
+                                if (vm.isInvSyncRunning) {
+                                    invSyncJob?.cancel()
+                                    vm.isInvSyncRunning = false
+                                    vm.statusMessage = Loc.s("Tarama durduruldu.", "Sync stopped.")
+                                } else {
+                                    val wv = webViewRef ?: return@CompactBtn
+                                    if (vm.isQueueRunning || vm.isWithdrawQueueRunning) return@CompactBtn
+                                    vm.isInvSyncRunning = true
+                                    vm.invSyncCount = 0
+                                    vm.statusMessage = Loc.s("Gönderilen davetiyeler taranıyor...", "Scanning sent invitations...")
+                                    invSyncJob = scope.launch {
+                                        try {
+                                            val live = scrapeSentInvitations(wv)
+                                            if (live.isEmpty()) {
+                                                vm.statusMessage = Loc.s(
+                                                    "Gönderilenler sayfasında bekleyen davetiye bulunamadı (oturumu kontrol edin).",
+                                                    "No pending sent invitations found (check LinkedIn session)."
+                                                )
+                                            } else {
+                                                vm.saveLiveSentInvitations(live)
+                                            }
+                                        } catch (_: CancellationException) {
+                                        } finally {
+                                            vm.isInvSyncRunning = false
+                                        }
+                                    }
+                                }
+                            }
+                            CompactBtn(Loc.s("ZIP / CSV", "Import ZIP/CSV"), Color(0xFF0F766E)) {
+                                importInvitationsLauncher.launch(arrayOf("application/zip", "text/*", "application/octet-stream"))
+                            }
+                            CompactBtn(Loc.s("Gönderilenler", "Sent Page"), Color(0xFF0073B1)) {
+                                vm.activePreviewItem = null
+                                webViewRef?.loadUrl(LinkedInJs.SENT_PAGE_URL)
+                            }
+                            CompactBtn(
+                                text = if (vm.isWithdrawQueueRunning) Loc.s("İptali Durdur", "Stop Withdraw")
+                                       else Loc.s("Seçilenleri İptal Et", "Withdraw Selected"),
+                                bg = Color(0xFFDC2626)
+                            ) {
+                                if (vm.isWithdrawQueueRunning) {
+                                    withdrawJob?.cancel()
+                                    vm.isWithdrawQueueRunning = false
+                                    vm.statusMessage = Loc.s("İptal kuyruğu durduruldu.", "Withdraw queue stopped.")
+                                } else {
+                                    val targets = vm.getSelectedPendingInvitations()
+                                    if (targets.isEmpty()) {
+                                        vm.statusMessage = Loc.s("İptal edilecek bekleyen davetiye seçin.", "Select pending sent invitations first.")
+                                    } else {
+                                        pendingWithdrawTargets = targets
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+
+                        val invFilters = listOf(
+                            Loc.s("Bekleyen Gönderilenler", "Pending Sent"),
+                            Loc.s("Tüm Gönderilenler", "All Sent"),
+                            Loc.s("Alınan Davetiyeler", "Received"),
+                            Loc.s("İptal Edilenler", "Withdrawn"),
+                            Loc.s("Tümü", "All")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                FilterDropdown(
+                                    label = Loc.s("Davetiye Filtresi", "Invitation Filter"),
+                                    items = invFilters,
+                                    selectedIndex = vm.invFilterIndex
+                                ) { vm.setInvFilter(it) }
+                            }
+                            Text(
+                                text = Loc.s("Seçili: ${vm.selectedInvKeys.size}", "Selected: ${vm.selectedInvKeys.size}"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF0F766E)
+                            )
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFFF3F4F6), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val allInvChecked = vm.filteredInvitations.isNotEmpty() && vm.filteredInvitations.all { vm.selectedInvKeys[it.key] == true }
+                            Checkbox(checked = allInvChecked, onCheckedChange = { vm.toggleInvSelectAllVisible() }, modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(Loc.s("Ad Soyad / Mesaj", "Name / Message"), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.4f))
+                            Text(Loc.s("Yön / Tarih", "Dir / Date"), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.9f))
+                            Text(Loc.s("Durum", "Status"), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(90.dp))
+                        }
+
+                        HorizontalDivider(color = Color(0xFFE5E7EB))
+
+                        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            items(vm.filteredInvitations, key = { it.key }) { inv ->
+                                val checked = vm.selectedInvKeys[inv.key] == true
+                                val active = vm.activeInvitation?.key == inv.key
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (active) Color(0xFFECFDF5) else Color.Transparent)
+                                        .clickable {
+                                            vm.activeInvitation = inv
+                                            if (vm.autoPreview && inv.profileUrl.isNotBlank()) {
+                                                vm.activePreviewItem = null
+                                                webViewRef?.loadUrl(inv.profileUrl)
+                                            }
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(checked = checked, onCheckedChange = { vm.toggleInvSelect(inv.key) }, modifier = Modifier.size(28.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Column(modifier = Modifier.weight(1.4f)) {
+                                        Text(inv.personName, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (inv.message.isNotBlank()) {
+                                            Text(inv.message, fontSize = 11.sp, color = Color(0xFF6B7280), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(0.9f).padding(horizontal = 4.dp)) {
+                                        Text(inv.directionLabel(), fontSize = 11.5.sp, color = Color(0xFF374151), maxLines = 1)
+                                        Text(inv.sentAtRaw.ifBlank { "—" }, fontSize = 11.sp, color = Color(0xFF6B7280), maxLines = 1)
+                                    }
+                                    val stColor = when {
+                                        inv.status == InvitationStatus.WITHDRAWN -> Color(0xFFDC2626)
+                                        inv.isConnected -> Color(0xFF057642)
+                                        inv.status == InvitationStatus.CLOSED -> Color(0xFF6B7280)
+                                        else -> Color(0xFFD97706)
+                                    }
+                                    Text(
+                                        text = inv.statusLabel(),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = stColor,
+                                        modifier = Modifier.width(90.dp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                HorizontalDivider(color = Color(0xFFF1F5F9))
+                            }
+                        }
+                    } else {
                     // Bulk status buttons
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -550,6 +820,7 @@ private fun TabletRootScreen(vm: MainViewModel) {
                             HorizontalDivider(color = Color(0xFFF1F5F9))
                         }
                     }
+                    }
                 }
             }
 
@@ -579,7 +850,16 @@ private fun TabletRootScreen(vm: MainViewModel) {
                             CompactBtn(Loc.s("Fotoyu Çek", "Fetch"), Color(0xFF057642)) {
                                 triggerProfileExtract(webViewRef, vm.activePreviewItem)
                             }
-                            CompactBtn(Loc.s("Bu Kişiyi Kaldır", "Remove"), Color(0xFFDC2626)) {
+                            CompactBtn(
+                                text = if (vm.showingInvitationsTab) Loc.s("Davetiyeyi Geri Al", "Withdraw")
+                                       else Loc.s("Bu Kişiyi Kaldır", "Remove"),
+                                bg = Color(0xFFDC2626)
+                            ) {
+                                if (vm.showingInvitationsTab) {
+                                    val target = vm.activeInvitation ?: return@CompactBtn
+                                    pendingWithdrawTargets = listOf(target)
+                                    return@CompactBtn
+                                }
                                 val wv = webViewRef ?: return@CompactBtn
                                 val target = vm.activePreviewItem ?: return@CompactBtn
                                 scope.launch {
@@ -653,6 +933,60 @@ private fun TabletRootScreen(vm: MainViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteDialog = false }) { Text(Loc.s("İptal", "Cancel")) }
+            }
+        )
+    }
+
+    pendingWithdrawTargets?.let { targets ->
+        val minS = vm.delayMinSec.coerceIn(2, 60)
+        val maxS = vm.delayMaxSec.coerceAtLeast(minS).coerceAtMost(120)
+        AlertDialog(
+            onDismissRequest = { pendingWithdrawTargets = null },
+            title = { Text(Loc.s("Davetiye İptal Onayı", "Confirm Withdraw")) },
+            text = {
+                Text(
+                    if (targets.size == 1) Loc.s(
+                        "${targets[0].personName} kişisine gönderilen davetiyeyi geri almak istiyor musunuz?",
+                        "Withdraw sent invitation to ${targets[0].personName}?"
+                    ) else Loc.s(
+                        "${targets.size} davetiye sırayla geri alınacak ($minS-$maxS sn bekleme). Devam edilsin mi?",
+                        "Withdraw ${targets.size} invitations sequentially ($minS-${maxS}s delay)?"
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val list = targets
+                    pendingWithdrawTargets = null
+                    val wv = webViewRef ?: return@TextButton
+                    if (vm.isWithdrawQueueRunning || vm.isInvSyncRunning || vm.isQueueRunning) return@TextButton
+                    vm.isWithdrawQueueRunning = true
+                    withdrawJob = scope.launch {
+                        var okCount = 0
+                        try {
+                            for ((idx, inv) in list.withIndex()) {
+                                vm.statusMessage = Loc.s(
+                                    "İptal ediliyor (${idx + 1}/${list.size}): ${inv.personName}...",
+                                    "Withdrawing (${idx + 1}/${list.size}): ${inv.personName}..."
+                                )
+                                if (withdrawSingleInWebView(wv, inv)) okCount++
+                                if (idx + 1 < list.size) {
+                                    delay(Random.nextLong(minS * 1000L, (maxS + 1) * 1000L))
+                                }
+                            }
+                            vm.statusMessage = Loc.s(
+                                "Davetiye iptali bitti: $okCount/${list.size} geri alındı.",
+                                "Withdraw finished: $okCount/${list.size} withdrawn."
+                            )
+                        } catch (_: CancellationException) {
+                        } finally {
+                            vm.isWithdrawQueueRunning = false
+                        }
+                    }
+                }) { Text(Loc.s("Geri Al", "Withdraw"), color = Color(0xFFDC2626)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingWithdrawTargets = null }) { Text(Loc.s("İptal", "Cancel")) }
             }
         )
     }

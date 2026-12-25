@@ -19,6 +19,8 @@ import com.rahmanyazgan.linkedinmanager.data.CsvParser
 import com.rahmanyazgan.linkedinmanager.data.FilterResult
 import com.rahmanyazgan.linkedinmanager.data.FilterState
 import com.rahmanyazgan.linkedinmanager.data.InteractionStats
+import com.rahmanyazgan.linkedinmanager.data.InvitationItem
+import com.rahmanyazgan.linkedinmanager.data.InvitationStatus
 import com.rahmanyazgan.linkedinmanager.data.Loc
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,6 +63,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var activePreviewItem by mutableStateOf<ConnectionItem?>(null)
     var isQueueRunning by mutableStateOf(false)
     var isLoading by mutableStateOf(true)
+
+    var showingInvitationsTab by mutableStateOf(false)
+    var allInvitations by mutableStateOf<List<InvitationItem>>(emptyList())
+        private set
+    var filteredInvitations by mutableStateOf<List<InvitationItem>>(emptyList())
+        private set
+    var invFilterIndex by mutableIntStateOf(0)
+    var activeInvitation by mutableStateOf<InvitationItem?>(null)
+    val selectedInvKeys = mutableStateMapOf<String, Boolean>()
+    var isInvSyncRunning by mutableStateOf(false)
+    var invSyncCount by mutableIntStateOf(0)
+    var isWithdrawQueueRunning by mutableStateOf(false)
+    val pendingSentCount: Int get() = allInvitations.count { it.isPendingSent }
 
     val selectedKeys = mutableStateMapOf<String, Boolean>()
     var avatarRefreshTick by mutableIntStateOf(0)
@@ -118,6 +133,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (resetFilters) filterState = FilterState()
         selectedKeys.clear()
         applyFilterImmediate()
+        reloadInvitations()
         statusMessage = if (items.isEmpty()) {
             Loc.s("Henüz kayıt yok. 'CSV İçe Aktar' ile Connections.csv yükleyin.", "No records yet. Use 'Import CSV' to load Connections.csv.")
         } else {
@@ -130,8 +146,102 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         filterJob?.cancel()
         filterJob = viewModelScope.launch {
             if (debounce) delay(180)
-            applyFilterImmediate()
+            if (showingInvitationsTab) applyInvitationsFilter() else applyFilterImmediate()
         }
+    }
+
+    suspend fun reloadInvitations() {
+        val connectedSlugs = withContext(Dispatchers.Default) {
+            allItems.asSequence()
+                .filter { it.status != ConnectionStatus.REMOVED && it.url.isNotBlank() }
+                .map { CsvParser.normalizeProfileSlug(it.url) }
+                .filter { it.isNotEmpty() }
+                .toHashSet()
+        }
+        val raw = db.loadInvitations()
+        allInvitations = raw.map { inv ->
+            val slug = CsvParser.normalizeProfileSlug(inv.profileUrl)
+            inv.copy(isConnected = slug.isNotEmpty() && slug in connectedSlugs)
+        }
+        applyInvitationsFilter()
+    }
+
+    fun setInvFilter(idx: Int) {
+        invFilterIndex = idx
+        applyInvitationsFilter()
+    }
+
+    fun applyInvitationsFilter() {
+        val q = filterState.query.trim()
+        filteredInvitations = allInvitations.filter { inv ->
+            val matchesMode = when (invFilterIndex) {
+                0 -> inv.isPendingSent
+                1 -> inv.isOutgoing
+                2 -> !inv.isOutgoing
+                3 -> inv.status == InvitationStatus.WITHDRAWN
+                else -> true
+            }
+            matchesMode && (q.isEmpty() ||
+                inv.personName.contains(q, true) ||
+                inv.message.contains(q, true) ||
+                inv.sentAtRaw.contains(q, true))
+        }
+    }
+
+    fun toggleInvSelect(key: String) {
+        if (selectedInvKeys[key] == true) selectedInvKeys.remove(key) else selectedInvKeys[key] = true
+    }
+
+    fun toggleInvSelectAllVisible() {
+        val visible = filteredInvitations
+        val allChecked = visible.isNotEmpty() && visible.all { selectedInvKeys[it.key] == true }
+        selectedInvKeys.clear()
+        if (!allChecked) visible.forEach { selectedInvKeys[it.key] = true }
+    }
+
+    fun getSelectedPendingInvitations(): List<InvitationItem> {
+        val limit = queueLimit.coerceIn(1, 100)
+        val checked = filteredInvitations.filter { selectedInvKeys[it.key] == true && it.isOutgoing && it.status == InvitationStatus.PENDING }.take(limit)
+        if (checked.isNotEmpty()) return checked
+        return activeInvitation?.takeIf { it.isOutgoing && it.status == InvitationStatus.PENDING }?.let { listOf(it) } ?: emptyList()
+    }
+
+    fun importInvitations(uri: Uri) {
+        viewModelScope.launch {
+            statusMessage = Loc.s("Davetiyeler içe aktarılıyor...", "Importing invitations...")
+            val result = withContext(Dispatchers.IO) {
+                val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: return@withContext null
+                val parsed = CsvParser.parseInvitations(bytes)
+                if (parsed.isEmpty()) 0 to 0 else db.importInvitations(parsed)
+            }
+            if (result != null) {
+                reloadInvitations()
+                showingInvitationsTab = true
+                statusMessage = Loc.s(
+                    "${result.first} yeni davetiye eklendi, ${result.second} güncellendi.",
+                    "${result.first} new invitations imported, ${result.second} updated."
+                )
+            }
+        }
+    }
+
+    suspend fun saveLiveSentInvitations(live: List<InvitationItem>) {
+        val (added, closed) = db.syncLiveSentInvitations(live)
+        reloadInvitations()
+        invFilterIndex = 0
+        applyInvitationsFilter()
+        statusMessage = Loc.s(
+            "${live.size} bekleyen davetiye bulundu ($added yeni, $closed kapatıldı).",
+            "${live.size} pending invitations found ($added new, $closed closed)."
+        )
+    }
+
+    suspend fun markInvitationWithdrawn(key: String) {
+        db.updateInvitationStatus(listOf(key), InvitationStatus.WITHDRAWN)
+        allInvitations = allInvitations.map { if (it.key == key) it.copy(status = InvitationStatus.WITHDRAWN) else it }
+        selectedInvKeys.remove(key)
+        applyInvitationsFilter()
     }
 
     fun resetFilters() {

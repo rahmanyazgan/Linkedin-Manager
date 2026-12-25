@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -71,19 +72,122 @@ public partial class MainWindow : Window
         return 'clicked';
     })();";
 
-    private const string ConfirmWithdrawModalJs = @"(() => {
-        const modal = document.querySelector('.artdeco-modal, [role=""dialog""]');
-        if (!modal) return 'no_modal';
-        const btns = Array.from(modal.querySelectorAll('button'));
-        const confirmBtn = btns.find(b => {
-            const txt = (b.innerText || '').trim().toLowerCase();
-            return (txt.includes('geri al') && !txt.includes('iptal')) ||
-                   (txt.includes('withdraw') && !txt.includes('cancel'));
-        });
-        if (!confirmBtn) return 'no_confirm_btn';
-        confirmBtn.click();
-        return 'confirmed';
+    private const string SentPageUrl = "https://www.linkedin.com/mynetwork/invitation-manager/sent/";
+
+    // Traverses main document, same-origin iframes (e.g. LinkedIn interop-iframe), and open shadow roots.
+    private const string SentPageHelpersJs = @"
+        const normTxt = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u0131/g, 'i').toLowerCase().trim();
+        const normSlug = h => { try { h = decodeURIComponent(h); } catch (e) {} const m = (h || '').match(/\/in\/([^\/?#]+)/i); return m ? m[1].trim().toLowerCase() : ''; };
+        const getRoots = () => {
+            const roots = [], seen = new Set();
+            const walk = r => {
+                if (!r || seen.has(r)) return;
+                seen.add(r); roots.push(r);
+                for (const el of r.querySelectorAll('*')) {
+                    if (el.shadowRoot) walk(el.shadowRoot);
+                    if (el.tagName === 'IFRAME') { try { if (el.contentDocument) walk(el.contentDocument); } catch (e) {} }
+                }
+            };
+            walk(document);
+            return roots;
+        };
+        const isWd = b => {
+            if (!b || b.closest('.artdeco-modal, [role=""dialog""], [role=""alertdialog""], dialog')) return false;
+            const t = normTxt(b.innerText || b.textContent);
+            const a = normTxt(b.getAttribute('aria-label'));
+            return (t.length > 0 && t.length <= 35 && /^(withdraw|geri\s*cek|geri\s*al)$/.test(t)) ||
+                   /withdraw|geri\s*cek|geri\s*al/.test(a);
+        };
+        const getCards = () => {
+            const list = [], seenKeys = new Set();
+            for (const r of getRoots()) {
+                const rawBtns = Array.from(r.querySelectorAll('button, [role=""button""], a')).filter(isWd);
+                const btns = rawBtns.filter(b => !rawBtns.some(other => other !== b && b.contains(other)));
+                for (const btn of btns) {
+                    let card = null, slug = '';
+                    for (let el = btn.parentElement, i = 0; el && el.tagName !== 'BODY' && el.tagName !== 'HTML' && i < 20; el = el.parentElement, i++) {
+                        const slugs = new Set(Array.from(el.querySelectorAll('a[href]')).map(a => normSlug(a.getAttribute('href'))).filter(Boolean));
+                        if (slugs.size === 1) { card = el; slug = [...slugs][0]; break; }
+                        if (slugs.size > 1) break;
+                    }
+                    if (!card) {
+                        card = btn.closest('li, [role=""listitem""]');
+                        if (!card) {
+                            for (let el = btn.parentElement, i = 0; el && el.tagName !== 'BODY' && i < 12; el = el.parentElement, i++) {
+                                const lines = (el.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
+                                const wdCount = Array.from(el.querySelectorAll('button, [role=""button""], a')).filter(isWd).length;
+                                if (wdCount > 1) break;
+                                if (lines.length >= 2) { card = el; break; }
+                            }
+                        }
+                    }
+                    if (!card) continue;
+                    const lines = (card.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
+                    const btnTxt = normTxt(btn.innerText || btn.textContent);
+                    const nameFromLink = slug ? Array.from(card.querySelectorAll('a[href]'))
+                        .filter(a => normSlug(a.getAttribute('href')) === slug)
+                        .map(a => (a.innerText || '').split('\n').map(s => s.trim()).find(Boolean) || '')
+                        .find(Boolean) : '';
+                    const name = nameFromLink || lines.find(l => normTxt(l) !== btnTxt && !/^(withdraw|geri\s*cek|geri\s*al)$/.test(normTxt(l))) || slug;
+                    const sent = lines.find(l => /sent|ago|gonderil|once|bugun|dun|today|yesterday/.test(normTxt(l)) && l !== name) || '';
+                    const key = slug || ('name:' + normTxt(name));
+                    if (!key || seenKeys.has(key)) continue;
+                    seenKeys.add(key);
+                    list.push({ slug, name, sent, el: card, btn });
+                }
+            }
+            return list;
+        };";
+
+    private const string ConfirmWithdrawModalJs = "(() => {" + SentPageHelpersJs + @"
+        for (const r of getRoots()) {
+            const modals = Array.from(r.querySelectorAll('.artdeco-modal, [role=""dialog""], [role=""alertdialog""], dialog'));
+            for (const modal of modals) {
+                const btns = Array.from(modal.querySelectorAll('button, [role=""button""]'));
+                const confirmBtn = btns.find(b => {
+                    const t = normTxt(b.innerText || b.textContent);
+                    return ((t.includes('geri al') || t.includes('geri cek')) && !t.includes('iptal')) ||
+                           (t.includes('withdraw') && !t.includes('cancel'));
+                });
+                if (confirmBtn) { confirmBtn.click(); return 'confirmed'; }
+            }
+        }
+        return 'no_modal';
     })();";
+
+    private const string ScrapeSentJs = "(() => {" + SentPageHelpersJs + @"
+        return JSON.stringify(getCards().map(c => ({ slug: c.slug, name: c.name, sent: c.sent })));
+    })();";
+
+    private const string LoadMoreSentJs = "(() => {" + SentPageHelpersJs + @"
+        let clicked = false;
+        for (const r of getRoots()) {
+            try { if (r.defaultView) r.defaultView.scrollTo(0, r.body ? r.body.scrollHeight : 999999); } catch (e) {}
+            if (r.scrollingElement) r.scrollingElement.scrollTop = r.scrollingElement.scrollHeight;
+            for (const e of r.querySelectorAll('main, .scaffold-layout__main, .scaffold-finite-scroll, [role=""main""], div')) {
+                if (e.scrollHeight > e.clientHeight + 80) e.scrollTop = e.scrollHeight;
+            }
+            const btn = Array.from(r.querySelectorAll('button, [role=""button""]')).find(b => {
+                if (b.disabled || b.closest('.artdeco-modal, [role=""dialog""]')) return false;
+                const t = normTxt(b.innerText || b.textContent);
+                const a = normTxt(b.getAttribute('aria-label'));
+                return /^(show more|load more|show more results|daha fazla goster|daha fazla yukle|daha fazla sonuc goster)$/.test(t) || a === 'next' || a === 'sonraki';
+            });
+            if (btn) { btn.click(); clicked = true; }
+        }
+        return clicked ? 'clicked' : 'scrolled';
+    })();";
+
+    private const string WithdrawOnSentPageJs = "(() => {" + SentPageHelpersJs + @"
+        const targetSlug = __SLUG__, targetName = normTxt(__NAME__);
+        const card = getCards().find(c => (targetSlug && c.slug === targetSlug) || (targetName && normTxt(c.name) === targetName));
+        if (!card) return 'not_found';
+        card.btn.scrollIntoView({ block: 'center' });
+        card.btn.click();
+        return 'clicked';
+    })();";
+
+    private CancellationTokenSource? _invSyncCts;
 
     private readonly record struct FilterSnapshot(
         bool ShowingRemovedTab,
@@ -256,7 +360,6 @@ public partial class MainWindow : Window
         confirmBtn.click();
         return 'confirmed';
     })();";
-
     public MainWindow()
     {
         InitializeComponent();
@@ -414,6 +517,9 @@ public partial class MainWindow : Window
             : Loc.S("Bu Kişiyi Kaldır", "Remove Connection");
 
         BtnImportInvitations.Content = Loc.S("ZIP / CSV İçe Aktar", "Import ZIP / CSV");
+        BtnSyncInvitations.Content = _invSyncCts != null
+            ? Loc.S("Taramayı Durdur", "Stop Sync")
+            : Loc.S("LinkedIn'den Senkronize Et", "Sync from LinkedIn");
         BtnOpenSentPage.Content = Loc.S("Gönderilenler Sayfası", "Sent Invitations Page");
         BtnWithdrawQueue.Content = _withdrawQueueCts != null
             ? Loc.S("İptali Durdur", "Stop Withdraw")
@@ -1364,40 +1470,178 @@ public partial class MainWindow : Window
 
     private void BtnOpenSentPage_Click(object sender, RoutedEventArgs e)
     {
-        const string sentUrl = "https://www.linkedin.com/mynetwork/invitation-manager/sent/";
         if (_webReady && LinkedInWebView.CoreWebView2 != null)
         {
             _activePreviewItem = null;
-            LinkedInWebView.CoreWebView2.Navigate(sentUrl);
+            LinkedInWebView.CoreWebView2.Navigate(SentPageUrl);
         }
         else
         {
-            OpenUrl(sentUrl);
+            OpenUrl(SentPageUrl);
         }
+    }
+
+    private async Task<string> ExecJsAsync(string js) =>
+        JsonSerializer.Deserialize<string>(await LinkedInWebView.CoreWebView2.ExecuteScriptAsync(js)) ?? "";
+
+    private async Task EnsureSentPageAsync(CancellationToken token)
+    {
+        if ((LinkedInWebView.Source?.ToString() ?? "").Contains("invitation-manager/sent", StringComparison.OrdinalIgnoreCase)) return;
+        _activePreviewItem = null;
+        await NavigateAndWaitAsync(SentPageUrl, token);
+        await Task.Delay(3000, token);
+    }
+
+    /// <summary>Approximates an absolute date from LinkedIn's relative text ("Sent 3 weeks ago" / "3 hafta önce gönderildi").</summary>
+    private static DateTime EstimateSentDate(string text)
+    {
+        var m = Regex.Match(text.ToLowerInvariant(), @"(\d+)\s*(minute|dakika|hour|saat|day|gün|week|hafta|month|ay|year|yıl)");
+        if (!m.Success) return DateTime.Today.AddDays(text.Contains("yesterday", StringComparison.OrdinalIgnoreCase) || text.Contains("dün", StringComparison.OrdinalIgnoreCase) ? -1 : 0);
+        int n = int.Parse(m.Groups[1].Value);
+        return m.Groups[2].Value switch
+        {
+            "day" or "gün" => DateTime.Today.AddDays(-n),
+            "week" or "hafta" => DateTime.Today.AddDays(-7 * n),
+            "month" or "ay" => DateTime.Today.AddMonths(-n),
+            "year" or "yıl" => DateTime.Today.AddYears(-n),
+            _ => DateTime.Today
+        };
+    }
+
+    private async Task<List<InvitationItem>> ScrapeSentInvitationsAsync(CancellationToken token)
+    {
+        var found = new Dictionary<string, InvitationItem>(StringComparer.Ordinal);
+        _activePreviewItem = null;
+        if ((LinkedInWebView.Source?.ToString() ?? "").Contains("invitation-manager/sent", StringComparison.OrdinalIgnoreCase))
+        {
+            await ExecJsAsync("(() => { window.scrollTo(0, 0); return 'ok'; })();");
+            await Task.Delay(800, token);
+        }
+        else
+        {
+            await NavigateAndWaitAsync(SentPageUrl, token);
+            await Task.Delay(3000, token);
+        }
+
+        for (int idle = 0, round = 0; round < 400; round++)
+        {
+            int before = found.Count;
+            using (var doc = JsonDocument.Parse(await ExecJsAsync(ScrapeSentJs) is { Length: > 0 } s ? s : "[]"))
+            {
+                foreach (var el in doc.RootElement.EnumerateArray())
+                {
+                    string slug = el.GetProperty("slug").GetString() ?? "";
+                    string name = el.GetProperty("name").GetString() ?? slug;
+                    if (slug.Length == 0 && name.Length == 0) continue;
+                    string key = slug.Length > 0 ? $"OUTGOING:{slug}" : $"OUTGOING:name:{name.ToLowerInvariant()}";
+                    if (found.ContainsKey(key)) continue;
+                    var date = EstimateSentDate(el.GetProperty("sent").GetString() ?? "");
+                    found[key] = new InvitationItem
+                    {
+                        Key = key,
+                        Direction = "OUTGOING",
+                        PersonName = name,
+                        ProfileUrl = slug.Length > 0 ? $"https://www.linkedin.com/in/{Uri.EscapeDataString(slug)}/" : "",
+                        SentAtRaw = date.ToString("dd.MM.yyyy"),
+                        SentTicks = date.Ticks
+                    };
+                }
+            }
+            BtnSyncInvitations.Content = Loc.F("Taramayı Durdur ({0})", "Stop Sync ({0})", found.Count);
+            idle = found.Count > before ? 0 : idle + 1;
+            int maxIdle = found.Count == 0 ? 5 : 3;
+            if (idle >= maxIdle) break;
+            await ExecJsAsync(LoadMoreSentJs);
+            await Task.Delay(1800, token);
+        }
+        return found.Values.ToList();
+    }
+
+    private async void BtnSyncInvitations_Click(object sender, RoutedEventArgs e)
+    {
+        if (_invSyncCts != null) { _invSyncCts.Cancel(); return; }
+        if (_db == null || !_webReady || LinkedInWebView.CoreWebView2 == null || _withdrawQueueCts != null || _removeQueueCts != null) return;
+
+        _invSyncCts = CancellationTokenSource.CreateLinkedTokenSource(_closingCts.Token);
+        BtnSyncInvitations.Content = Loc.S("Taramayı Durdur", "Stop Sync");
+        try
+        {
+            var live = await ScrapeSentInvitationsAsync(_invSyncCts.Token);
+            if (live.Count == 0)
+            {
+                MessageBox.Show(
+                    Loc.S("Gönderilenler sayfasında bekleyen davetiye bulunamadı (veya LinkedIn oturumu açık değil).", "No pending sent invitations found (or you are not signed in to LinkedIn)."),
+                    Loc.S("Bilgi", "Info"), MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            var (added, closed) = await _db.SyncLiveSentInvitationsAsync(live, _closingCts.Token);
+            await LoadInvitationsFromDbAsync(_closingCts.Token);
+            CmbInvFilter.SelectedIndex = 0;
+            ApplyInvitationsFilter();
+            MessageBox.Show(
+                Loc.F("{0:N0} bekleyen davetiye bulundu ({1:N0} yeni). Artık listede olmayan {2:N0} kayıt kapatıldı.",
+                      "{0:N0} pending invitations found ({1:N0} new). {2:N0} no longer listed were closed.", live.Count, added, closed),
+                Loc.S("Senkronizasyon Tamamlandı", "Sync Completed"), MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("Davetiye senkronizasyon hatası", ex);
+            MessageBox.Show(ex.Message, Loc.S("Hata", "Error"), MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _invSyncCts.Dispose();
+            _invSyncCts = null;
+            BtnSyncInvitations.Content = Loc.S("LinkedIn'den Senkronize Et", "Sync from LinkedIn");
+        }
+    }
+
+    /// <summary>Clicks the card's Withdraw button on the Sent page, loading more cards until found.</summary>
+    private async Task<bool> ClickWithdrawOnSentPageAsync(string slug, string personName, CancellationToken token)
+    {
+        await EnsureSentPageAsync(token);
+        string js = WithdrawOnSentPageJs
+            .Replace("__SLUG__", JsonSerializer.Serialize(slug))
+            .Replace("__NAME__", JsonSerializer.Serialize(personName));
+        for (int i = 0; i < 15; i++)
+        {
+            if (await ExecJsAsync(js) == "clicked") return true;
+            await ExecJsAsync(LoadMoreSentJs);
+            await Task.Delay(1500, token);
+        }
+        return false;
     }
 
     private async Task<(bool Success, string Message)> WithdrawInvitationInWebViewAsync(InvitationItem inv, CancellationToken token)
     {
         if (!_webReady || LinkedInWebView.CoreWebView2 == null)
             return (false, Loc.S("WebView2 hazır değil.", "WebView2 is not ready."));
-        if (string.IsNullOrWhiteSpace(inv.ProfileUrl))
-            return (false, Loc.S("Profil URL'si eksik.", "Profile URL is missing."));
 
         try
         {
             _activePreviewItem = null;
             _activeInvitation = inv;
-            await NavigateAndWaitAsync(inv.ProfileUrl, token);
-            await Task.Delay(2000, token);
+            string slug = CsvService.NormalizeProfileSlug(inv.ProfileUrl);
+            if (!await ClickWithdrawOnSentPageAsync(slug, inv.PersonName, token))
+            {
+                if (string.IsNullOrWhiteSpace(inv.ProfileUrl))
+                    return (false, Loc.S("Gönderilenler sayfasında kişi bulunamadı ve profil URL'si eksik.", "Invitation not found on Sent page and profile URL is missing."));
+                // Fallback: withdraw via the profile page's Pending button.
+                await NavigateAndWaitAsync(inv.ProfileUrl, token);
+                await Task.Delay(2000, token);
+                if (await ExecJsAsync(ClickPendingButtonJs) != "clicked")
+                    return (false, Loc.S("'Beklemede / Pending' butonu bulunamadı (zaten geri alınmış veya kabul edilmiş olabilir).", "'Pending' button not found (already withdrawn or accepted)."));
+            }
 
-            string pendingRaw = await LinkedInWebView.CoreWebView2.ExecuteScriptAsync(ClickPendingButtonJs);
-            string pendingRes = JsonSerializer.Deserialize<string>(pendingRaw) ?? "";
-            if (pendingRes != "clicked")
-                return (false, Loc.S("'Beklemede / Pending' butonu bulunamadı (zaten geri alınmış veya kabul edilmiş olabilir).", "'Pending' button not found (already withdrawn or accepted)."));
-
-            await Task.Delay(700, token);
-            string modalRaw = await LinkedInWebView.CoreWebView2.ExecuteScriptAsync(ConfirmWithdrawModalJs);
-            string modalRes = JsonSerializer.Deserialize<string>(modalRaw) ?? "";
+            await Task.Delay(800, token);
+            string modalRes = await ExecJsAsync(ConfirmWithdrawModalJs);
+            if (modalRes != "confirmed")
+            {
+                await Task.Delay(600, token);
+                modalRes = await ExecJsAsync(ConfirmWithdrawModalJs);
+            }
             if (modalRes == "no_confirm_btn")
                 return (false, Loc.S("Onay penceresinde 'Geri al / Withdraw' butonu bulunamadı.", "'Withdraw' confirm button not found in modal."));
 
@@ -1866,7 +2110,7 @@ public partial class MainWindow : Window
         if (_showingInvitationsTab)
         {
             var inv = _activeInvitation ?? (GridInvitations.SelectedItem as InvitationItem);
-            if (inv == null || string.IsNullOrWhiteSpace(inv.ProfileUrl))
+            if (inv == null)
             {
                 MessageBox.Show(Loc.S("Önce listeden bir davetiye seçin.", "Select an invitation first."), Loc.S("Bilgi", "Info"), MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
