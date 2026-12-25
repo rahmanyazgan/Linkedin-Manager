@@ -1,0 +1,1842 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using LinkedInManager.Models;
+using LinkedInManager.Services;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Win32;
+
+namespace LinkedInManager;
+
+public partial class MainWindow : Window
+{
+    private const int MaxUndoEntries = 20;
+
+    private static readonly object LogLock = new();
+    private static readonly SolidColorBrush ActiveTabBrush = FreezeBrush("#0A66C2");
+    private static readonly SolidColorBrush RemovedTabBrush = FreezeBrush("#6D28D9");
+    private static readonly SolidColorBrush IdleTabBgBrush = FreezeBrush("#E5E7EB");
+    private static readonly SolidColorBrush IdleTabFgBrush = FreezeBrush("#374151");
+    private static readonly SolidColorBrush DangerActiveBrush = FreezeBrush("#B91C1C");
+    private static readonly SolidColorBrush RemoveQueueIdleBrush = FreezeBrush("#991B1B");
+    private static readonly SolidColorBrush LazyPhotoIdleBrush = FreezeBrush("#7C3AED");
+
+    private readonly string _cacheDir = AvatarCacheService.TempCacheDir;
+    private readonly CancellationTokenSource _closingCts = new();
+    private readonly DispatcherTimer _searchDebounceTimer;
+    private readonly HashSet<string> _avatarLoadingKeys = new();
+    private readonly LinkedList<UndoEntry> _undoStack = new();
+
+    private List<ConnectionItem> _allItems = new();
+    private List<ConnectionItem> _filteredItems = new();
+    private DatabaseService? _db;
+    private string _dataDir = "";
+    private string _webProfileDir = "";
+    private bool _isInitializing = true;
+    private bool _isUndoing;
+    private bool _avatarIndexReady;
+    private bool _webReady;
+    private bool _showingRemovedTab;
+    private object? _pressedStatCard;
+    private ConnectionItem? _activePreviewItem;
+    private CancellationTokenSource? _filterCts;
+    private CancellationTokenSource? _lazyScanCts;
+    private CancellationTokenSource? _removeQueueCts;
+    private TaskCompletionSource<bool>? _navTcs;
+
+    private readonly record struct FilterSnapshot(
+        bool ShowingRemovedTab,
+        string Status,
+        string Year,
+        string Group,
+        string Location,
+        string Interaction,
+        string Query);
+
+    private readonly record struct FilterResult(
+        List<ConnectionItem> Filtered,
+        int Active,
+        int Removed,
+        int Keep,
+        int Review,
+        int Remove);
+
+    private readonly record struct ItemSnapshot(
+        ConnectionItem Item,
+        ConnectionStatus Status,
+        string Group,
+        string Note,
+        string RemovedAt);
+
+    private readonly record struct UndoEntry(
+        string Description,
+        List<ItemSnapshot> Snapshots,
+        bool AffectsGroups);
+
+    private const string ExtractProfileJs = @"(() => {
+        const imgs = Array.from(document.querySelectorAll('img'));
+        let photo = '';
+        for (const img of imgs) {
+            const src = img.src || '';
+            const cls = (img.className || '').toString();
+            if (src.includes('media.licdn.com/dms/image') &&
+                (src.includes('profile-displayphoto') || cls.includes('pv-top-card-profile-picture') || cls.includes('EntityPhoto'))) {
+                photo = src;
+                break;
+            }
+        }
+
+        const topCard = document.querySelector('main section') || document.querySelector('main');
+        let location = '';
+        let headline = '';
+        let notConnected = false;
+
+        if (topCard) {
+            const contactRe = /·?\s*(İletişim bilgileri|Contact info)/gi;
+            const lines = (topCard.innerText || '')
+                .split(/\r?\n/)
+                .map(s => s.trim())
+                .filter(Boolean);
+
+            const links = Array.from(topCard.querySelectorAll('a'));
+            const contactLink = topCard.querySelector('a[href*=""contact-info""]')
+                || links.find(a => /^(iletişim bilgileri|contact info)$/i.test((a.innerText || '').trim()));
+            if (contactLink) {
+                let el = contactLink.parentElement;
+                for (let depth = 0; depth < 3 && el && el !== topCard; depth++, el = el.parentElement) {
+                    const rawCandidate = (el.innerText || '').replace(contactRe, '').trim();
+                    if (!rawCandidate || rawCandidate.includes('\n')) continue;
+                    const candidate = rawCandidate.replace(/^[·•,\s]+|[·•,\s]+$/g, '').trim();
+                    if (candidate.length >= 2 && candidate.length < 100) {
+                        location = candidate;
+                        break;
+                    }
+                }
+            }
+
+            if (!location) {
+                const ciIdx = lines.findIndex(l => /(iletişim bilgileri|contact info)/i.test(l));
+                if (ciIdx >= 0) {
+                    const beforeDot = lines[ciIdx].replace(contactRe, '').split('·')[0].trim();
+                    if (beforeDot.length >= 2 && beforeDot.length < 100) {
+                        location = beforeDot;
+                    } else if (ciIdx > 0 && lines[ciIdx - 1].length >= 2 && lines[ciIdx - 1].length < 100) {
+                        location = lines[ciIdx - 1].replace(/^[·•,\s]+|[·•,\s]+$/g, '').trim();
+                    }
+                }
+            }
+
+            const nameEl = topCard.querySelector('h1') || topCard.querySelector('h2');
+            const nameText = nameEl ? (nameEl.innerText || '').trim() : '';
+            let nameIdx = nameText
+                ? lines.findIndex(l => l === nameText || l.includes(nameText))
+                : 0;
+            if (nameIdx < 0) nameIdx = 0;
+
+            const skipMetaRe = /^(·|•|·?\s*\d+\.|·?\s*(1st|2nd|3rd)|\(?he\/him\)?|\(?she\/her\)?|\(?they\/them\)?|doğrulandı|verified)$/i;
+            const skipNoiseRe = /(iletişim bilgileri|contact info|bağlantı|connection|takipçi|follower|mesaj gönder|\bmessage\b|\btakip\b|\bfollow\b|^bağlantı kur$|^connect$|^daha fazla$|^more$)/i;
+            const locLower = location.toLowerCase();
+
+            for (let i = nameIdx + 1; i <= Math.min(lines.length - 1, nameIdx + 5); i++) {
+                const line = lines[i];
+                if (line.length <= 4 || line.length > 220) continue;
+                if (skipMetaRe.test(line)) continue;
+                if (locLower && (line.toLowerCase() === locLower || line.toLowerCase().startsWith(locLower + ' ·'))) continue;
+                if (skipNoiseRe.test(line)) continue;
+                headline = line;
+                break;
+            }
+
+            const buttons = Array.from(topCard.querySelectorAll('button, a'));
+            const hasConnectBtn = buttons.some(b => {
+                const txt = (b.innerText || '').trim().toLowerCase();
+                return txt === 'bağlantı kur' || txt === 'connect';
+            });
+            const topText = (topCard.innerText || '').slice(0, 350);
+            const isFirstDegree = /·\s*(1\.|1st)\b/i.test(topText);
+            const isSecondOrThird = /·\s*(2\.|2nd|3\.|3rd)\b/i.test(topText);
+            notConnected = !isFirstDegree && hasConnectBtn && isSecondOrThird;
+        }
+
+        return JSON.stringify({
+            photo: photo,
+            location: location,
+            headline: headline,
+            notConnected: notConnected
+        });
+    })();";
+
+    private const string ClickMoreButtonJs = @"(() => {
+        const root = document.querySelector('main') || document;
+        const buttons = Array.from(root.querySelectorAll('button'));
+        const moreBtn = buttons.find(b => {
+            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+            const txt = (b.innerText || '').trim().toLowerCase();
+            const hasOverflowIcon = !!b.querySelector('svg[data-test-icon*=""overflow""], use[href*=""overflow""]');
+            return aria.includes('more actions') || aria.includes('daha fazla') || aria.includes('diğer') ||
+                   txt === 'more' || txt === 'daha fazla' || txt === '…' || txt === '...' || hasOverflowIcon;
+        });
+        if (!moreBtn) return 'not_found';
+        moreBtn.click();
+        return 'clicked';
+    })();";
+
+    private const string ClickRemoveConnectionJs = @"(() => {
+        const candidates = Array.from(document.querySelectorAll(
+            '.artdeco-dropdown__content [role=""button""], .artdeco-dropdown__content button, .artdeco-dropdown__content li, [role=""menu""] [role=""menuitem""], main [role=""button""], main button, div[role=""button""]'
+        ));
+        const removeEl = candidates.find(el => {
+            const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+            const txt = (el.innerText || '').trim().toLowerCase();
+            return aria.includes('remove connection') || aria.includes('bağlantıyı kaldır') ||
+                   txt.includes('remove connection') || txt.includes('bağlantıyı kaldır') || txt.includes('bağlantıyı sil');
+        });
+        if (!removeEl) return 'not_found';
+        const clickable = removeEl.closest('[role=""button""], button, [role=""menuitem""]') || removeEl;
+        clickable.click();
+        return 'clicked';
+    })();";
+
+    private const string ConfirmRemoveModalJs = @"(() => {
+        const modal = document.querySelector('.artdeco-modal, [role=""dialog""]');
+        if (!modal) return 'no_modal';
+        const btns = Array.from(modal.querySelectorAll('button'));
+        const confirmBtn = btns.find(b => {
+            const txt = (b.innerText || '').trim().toLowerCase();
+            return txt === 'bağlantıyı kaldır' || txt === 'remove connection' ||
+                   txt === 'remove' || txt === 'kaldır' || txt === 'sil' || txt === 'evet' ||
+                   (txt.includes('kaldır') && !txt.includes('iptal')) ||
+                   (txt.includes('remove') && !txt.includes('cancel'));
+        });
+        if (!confirmBtn) return 'no_confirm_btn';
+        confirmBtn.click();
+        return 'confirmed';
+    })();";
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        InitStaticFilters();
+
+        _searchDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+        _searchDebounceTimer.Tick += (_, _) =>
+        {
+            _searchDebounceTimer.Stop();
+            _ = ApplyFiltersAndStatsAsync();
+        };
+
+        Loaded += MainWindow_Loaded;
+        Closing += MainWindow_Closing;
+    }
+
+    private static SolidColorBrush FreezeBrush(string hex)
+    {
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+        brush.Freeze();
+        return brush;
+    }
+
+    private void InitStaticFilters()
+    {
+        CmbStatus.ItemsSource = new[]
+        {
+            "Tümü",
+            "İşaretsiz",
+            "Kalsın",
+            "İncele",
+            "Silinecek"
+        };
+        CmbStatus.SelectedIndex = 0;
+
+        CmbInteraction.ItemsSource = new[]
+        {
+            "Tümü",
+            "Etkileşim Var (Mesaj/Onay)",
+            "Mesajlaşılanlar",
+            "Onaylaşılanlar",
+            "Sıfır Etkileşim (Tanımadıklarım)",
+            "Beni Ekleyenler",
+            "Benim Eklediklerim"
+        };
+        CmbInteraction.SelectedIndex = 0;
+    }
+
+    private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        var ct = _closingCts.Token;
+        TxtDbInfo.Text = "Veritabanı yükleniyor...";
+        TxtStatusBar.Text = "Veritabanı yükleniyor...";
+
+        try
+        {
+            var cacheWarmupTask = AvatarCacheService.WarmupIndexAsync(_cacheDir, ct);
+
+            (_dataDir, _webProfileDir) = await Task.Run(() =>
+            {
+                string dataDir = ResolveDataDir();
+                string webDir = Path.Combine(dataDir, "webview_profile");
+                Directory.CreateDirectory(_cacheDir);
+                Directory.CreateDirectory(webDir);
+                return (dataDir, webDir);
+            }, ct);
+
+            string dbPath = Path.Combine(_dataDir, "connections.db");
+            _db = await Task.Run(() => new DatabaseService(dbPath), ct);
+
+            int cleaned = await _db.CleanupClosedAccountsAsync(ct);
+            string? startupMsg = cleaned > 0
+                ? $"{cleaned:N0} kapatılmış/boş kayıt veritabanından temizlendi."
+                : null;
+
+            if (await _db.GetCountAsync(ct) == 0)
+            {
+                string defaultCsv = Path.Combine(_dataDir, "Connections.csv");
+                if (File.Exists(defaultCsv))
+                {
+                    TxtStatusBar.Text = "Connections.csv SQLite veritabanına aktarılıyor...";
+                    var (added, _) = await _db.ImportFromCsvAsync(defaultCsv, ct);
+                    startupMsg = $"Connections.csv SQLite veritabanına aktarıldı ({added:N0} kayıt).";
+                }
+            }
+
+            await cacheWarmupTask;
+            _avatarIndexReady = true;
+
+            await LoadFromDatabaseAsync(ct, resetFilters: true);
+
+            string? interactionFolder = await Task.Run(() => FindInteractionCsvFolder(_dataDir), ct);
+            if (interactionFolder != null)
+            {
+                TxtStatusBar.Text = "Etkileşim CSV verileri SQLite veritabanına aktarılıyor...";
+                var (matched, msgs, endorsements, invites) = await _db.ImportInteractionsFromFolderAsync(interactionFolder, ct);
+                await LoadFromDatabaseAsync(ct, resetFilters: true);
+                startupMsg = $"Etkileşim verileri aktarıldı: {matched:N0} kişi eşleşti ({msgs:N0} mesaj, {endorsements:N0} onay, {invites:N0} davet).";
+            }
+
+            TxtStatusBar.Text = startupMsg ?? $"Hazır ({_allItems.Count:N0} bağlantı yüklendi).";
+
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (!_closingCts.IsCancellationRequested)
+                    _ = InitWebViewAsync();
+            }, DispatcherPriority.Background);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("Başlatma hatası", ex);
+        }
+    }
+
+    private static string? FindInteractionCsvFolder(string dataDir)
+    {
+        string[] interactionFiles =
+        [
+            "messages.csv",
+            "Endorsement_Given_Info.csv",
+            "Endorsement_Received_Info.csv",
+            "Invitations.csv"
+        ];
+
+        string[] candidates =
+        [
+            Path.Combine(dataDir, "LinkedInManager", "Assets", "csv"),
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Assets", "csv")),
+            Path.Combine(dataDir, "Assets", "csv"),
+            Path.Combine(AppContext.BaseDirectory, "Assets", "csv")
+        ];
+
+        foreach (string dir in candidates)
+        {
+            if (!Directory.Exists(dir)) continue;
+            if (interactionFiles.Any(f => File.Exists(Path.Combine(dir, f))))
+                return dir;
+        }
+        return null;
+    }
+
+    private static string ResolveDataDir()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (int i = 0; i < 6 && dir != null; i++, dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "connections.db")) ||
+                File.Exists(Path.Combine(dir.FullName, "Connections.csv")))
+            {
+                return dir.FullName;
+            }
+        }
+
+        string appData = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "LinkedInManager");
+        Directory.CreateDirectory(appData);
+        return appData;
+    }
+
+    private void LogError(string context, Exception ex, bool updateStatus = true)
+    {
+        try
+        {
+            string logDir = string.IsNullOrWhiteSpace(_dataDir) ? Path.GetTempPath() : _dataDir;
+            string logPath = Path.Combine(logDir, "error.log");
+            string line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {context}: {ex.GetType().Name} - {ex.Message}{Environment.NewLine}";
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    lock (LogLock)
+                        File.AppendAllText(logPath, line);
+                }
+                catch { }
+            });
+        }
+        catch { }
+
+        if (updateStatus && !_closingCts.IsCancellationRequested)
+            TxtStatusBar.Text = $"{context}: {ex.Message}";
+    }
+
+    private async Task LoadFromDatabaseAsync(CancellationToken ct, bool resetFilters = false)
+    {
+        if (_db == null) return;
+
+        var prevFilter = resetFilters
+            ? new FilterSnapshot(false, "Tümü", "Tüm Yıllar", "Tüm Gruplar", "Tüm Konumlar", "Tümü", "")
+            : CaptureFilterSnapshot();
+
+        var items = await _db.LoadAllAsync(ct);
+        string cacheDir = _cacheDir;
+
+        var (years, filterGroups, assignGroups, locations, removedKeys, initialResult) = await Task.Run(() =>
+        {
+            var yearSet = new HashSet<string>();
+            var groupSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var locationSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var removed = new List<string>();
+
+            foreach (var item in items)
+            {
+                if (!string.IsNullOrEmpty(item.ConnectedYear)) yearSet.Add(item.ConnectedYear);
+                if (!string.IsNullOrWhiteSpace(item.Group)) groupSet.Add(item.Group);
+                if (!string.IsNullOrWhiteSpace(item.Location)) locationSet.Add(item.Location);
+                if (item.Status == ConnectionStatus.Removed) removed.Add(item.Key);
+            }
+
+            var yearList = new List<string>(yearSet.Count + 1) { "Tüm Yıllar" };
+            yearList.AddRange(yearSet.OrderByDescending(y => y));
+
+            var sortedGroups = groupSet.OrderBy(g => g, StringComparer.OrdinalIgnoreCase).ToList();
+            var filterGroupList = new List<string>(sortedGroups.Count + 2) { "Tüm Gruplar", "(Grupsuz)" };
+            filterGroupList.AddRange(sortedGroups);
+
+            var locationList = new List<string>(locationSet.Count + 2) { "Tüm Konumlar", "(Konumsuz)" };
+            locationList.AddRange(locationSet.OrderBy(l => l, StringComparer.OrdinalIgnoreCase));
+
+            var effectiveFilter = prevFilter with
+            {
+                Year = yearSet.Contains(prevFilter.Year) ? prevFilter.Year : "Tüm Yıllar",
+                Group = prevFilter.Group == "(Grupsuz)" || groupSet.Contains(prevFilter.Group) ? prevFilter.Group : "Tüm Gruplar",
+                Location = prevFilter.Location == "(Konumsuz)" || locationSet.Contains(prevFilter.Location) ? prevFilter.Location : "Tüm Konumlar"
+            };
+            var result = ComputeFilterAndStats(items, effectiveFilter, ct);
+
+            return (yearList, filterGroupList, sortedGroups, locationList, removed, result);
+        }, ct);
+
+        if (ct.IsCancellationRequested) return;
+
+        if (removedKeys.Count > 0)
+            _ = Task.Run(() => AvatarCacheService.DeleteCachedPhotos(cacheDir, removedKeys));
+
+        CancelPendingFilter();
+        _searchDebounceTimer.Stop();
+
+        _isInitializing = true;
+        _allItems = items;
+        _undoStack.Clear();
+        _avatarLoadingKeys.Clear();
+
+        if (resetFilters)
+        {
+            _showingRemovedTab = false;
+            TxtSearch.Text = "";
+            CmbStatus.SelectedIndex = 0;
+            CmbInteraction.SelectedIndex = 0;
+        }
+
+        string? prevYear = resetFilters ? null : CmbYear.SelectedItem as string;
+        CmbYear.ItemsSource = years;
+        CmbYear.SelectedItem = prevYear != null && years.Contains(prevYear) ? prevYear : "Tüm Yıllar";
+
+        string? prevGroup = resetFilters ? null : CmbGroup.SelectedItem as string;
+        CmbGroup.ItemsSource = filterGroups;
+        CmbGroup.SelectedItem = prevGroup != null && filterGroups.Contains(prevGroup) ? prevGroup : "Tüm Gruplar";
+
+        string prevAssignGroup = CmbAssignGroup.Text;
+        CmbAssignGroup.ItemsSource = assignGroups;
+        CmbAssignGroup.Text = prevAssignGroup;
+
+        string? prevLocation = resetFilters ? null : CmbLocation.SelectedItem as string;
+        CmbLocation.ItemsSource = locations;
+        CmbLocation.SelectedItem = prevLocation != null && locations.Contains(prevLocation) ? prevLocation : "Tüm Konumlar";
+
+        TxtDbInfo.Text = $"SQLite Veritabanı: {_db.DbPath}";
+        ApplyFilterResultToUi(initialResult);
+        _isInitializing = false;
+    }
+
+    private async Task InitWebViewAsync()
+    {
+        try
+        {
+            var env = await CoreWebView2Environment.CreateAsync(null, _webProfileDir);
+            if (_closingCts.IsCancellationRequested) return;
+
+            await LinkedInWebView.EnsureCoreWebView2Async(env);
+            if (_closingCts.IsCancellationRequested) return;
+
+            LinkedInWebView.NavigationCompleted += LinkedInWebView_NavigationCompleted;
+            _webReady = true;
+            LinkedInWebView.CoreWebView2.Navigate("https://www.linkedin.com/feed/");
+        }
+        catch (Exception ex)
+        {
+            LogError("WebView2 başlatılamadı", ex);
+        }
+    }
+
+    private async void LinkedInWebView_NavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+    {
+        _navTcs?.TrySetResult(e.IsSuccess);
+        if (!e.IsSuccess || _activePreviewItem == null || _closingCts.IsCancellationRequested) return;
+        if (_lazyScanCts != null || _removeQueueCts != null) return;
+
+        string currentUrl = LinkedInWebView.Source?.ToString() ?? "";
+        if (!currentUrl.Contains("linkedin.com/in/", StringComparison.OrdinalIgnoreCase)) return;
+
+        var target = _activePreviewItem;
+        try
+        {
+            await Task.Delay(1200, _closingCts.Token);
+            if (_closingCts.IsCancellationRequested || !ReferenceEquals(target, _activePreviewItem)) return;
+            await ExtractMetadataForItemAsync(target);
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task ExtractMetadataForItemAsync(ConnectionItem item)
+    {
+        if (!_webReady || LinkedInWebView.CoreWebView2 == null || _closingCts.IsCancellationRequested) return;
+        try
+        {
+            string raw = await LinkedInWebView.CoreWebView2.ExecuteScriptAsync(ExtractProfileJs);
+            string? unescaped = JsonSerializer.Deserialize<string>(raw);
+            if (string.IsNullOrWhiteSpace(unescaped)) return;
+
+            using var doc = JsonDocument.Parse(unescaped);
+            var root = doc.RootElement;
+            string photoUrl = root.TryGetProperty("photo", out var p) ? p.GetString() ?? "" : "";
+            string location = root.TryGetProperty("location", out var l) ? l.GetString() ?? "" : "";
+            string headline = root.TryGetProperty("headline", out var h) ? h.GetString() ?? "" : "";
+            bool notConnected = root.TryGetProperty("notConnected", out var nc) && nc.GetBoolean();
+
+            bool locationChanged = !string.IsNullOrWhiteSpace(location) && item.Location != location;
+            bool changed = false;
+            if (locationChanged) { item.Location = location; changed = true; }
+            if (!string.IsNullOrWhiteSpace(headline) && item.Headline != headline) { item.Headline = headline; changed = true; }
+
+            if (notConnected && ChkAutoDetectRemoved.IsChecked == true && item.Status != ConnectionStatus.Removed)
+            {
+                item.Status = ConnectionStatus.Removed;
+                item.RemovedAt = DateTime.Now.ToString("dd.MM.yyyy HH:mm");
+                item.AvatarImage = null;
+                string cacheDir = _cacheDir;
+                string key = item.Key;
+                await Task.Run(() => AvatarCacheService.DeleteCachedPhoto(cacheDir, key));
+                if (_db != null) await _db.UpdateItemsAsync(new[] { item }, _closingCts.Token);
+                if (locationChanged) await RefreshLocationComboAsync(_closingCts.Token);
+                await ApplyFiltersAndStatsAsync();
+                TxtStatusBar.Text = $"Bağlantı zaten kaldırılmış tespit edildi → Kaldırılanlar'a taşındı: {item.FullName}";
+            }
+            else if (changed && _db != null)
+            {
+                await _db.UpdateItemsAsync(new[] { item }, _closingCts.Token);
+                if (locationChanged) await RefreshLocationComboAsync(_closingCts.Token);
+            }
+
+            if (item.Status != ConnectionStatus.Removed && !string.IsNullOrWhiteSpace(photoUrl) && !_closingCts.IsCancellationRequested)
+            {
+                var img = await AvatarCacheService.DownloadAndCacheAsync(_cacheDir, item.Key, photoUrl, _closingCts.Token);
+                if (img != null && !_closingCts.IsCancellationRequested)
+                {
+                    item.AvatarImage = img;
+                    if (!notConnected)
+                        TxtStatusBar.Text = $"Güncellendi: {item.FullName}" + (string.IsNullOrWhiteSpace(location) ? "" : $" ({location})");
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("Profil verisi okunamadı", ex);
+        }
+    }
+
+    private void MainWindow_Closing(object? sender, CancelEventArgs e)
+    {
+        _searchDebounceTimer.Stop();
+        _closingCts.Cancel();
+        _lazyScanCts?.Cancel();
+        _removeQueueCts?.Cancel();
+        CancelPendingFilter();
+
+        var removedKeys = new List<string>();
+        foreach (var item in _allItems)
+        {
+            if (item.Status == ConnectionStatus.Removed)
+                removedKeys.Add(item.Key);
+            if (item.AvatarImage != null)
+                item.AvatarImage = null;
+        }
+
+        if (removedKeys.Count > 0)
+            AvatarCacheService.DeleteCachedPhotos(_cacheDir, removedKeys);
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (LinkedInWebView.IsKeyboardFocusWithin) return;
+
+        var mods = Keyboard.Modifiers;
+        if (mods == ModifierKeys.Control && e.Key == Key.F)
+        {
+            TxtSearch.Focus();
+            TxtSearch.SelectAll();
+            e.Handled = true;
+            return;
+        }
+
+        if (IsEditingTextControl(e.OriginalSource as DependencyObject) ||
+            IsEditingTextControl(Keyboard.FocusedElement as DependencyObject))
+        {
+            return;
+        }
+
+        if (mods == ModifierKeys.Control && e.Key == Key.Z)
+        {
+            e.Handled = true;
+            _ = UndoLastChangeAsync();
+            return;
+        }
+
+        if (mods != ModifierKeys.None) return;
+
+        switch (e.Key)
+        {
+            case Key.K:
+                e.Handled = true;
+                _ = SetSelectedStatusAsync(ConnectionStatus.Keep, "Kalsın");
+                break;
+            case Key.I:
+                e.Handled = true;
+                _ = SetSelectedStatusAsync(ConnectionStatus.Review, "İncele");
+                break;
+            case Key.S:
+            case Key.Delete:
+                e.Handled = true;
+                _ = SetSelectedStatusAsync(ConnectionStatus.Remove, "Silinecek");
+                break;
+            case Key.Escape:
+                e.Handled = true;
+                _ = SetSelectedStatusAsync(ConnectionStatus.Unmarked, "İşaretsiz");
+                break;
+        }
+    }
+
+    private static bool IsEditingTextControl(DependencyObject? dep)
+    {
+        while (dep != null)
+        {
+            if (dep is TextBoxBase) return true;
+            if (dep is ComboBox cb && cb.IsEditable) return true;
+            dep = dep is Visual visual
+                ? VisualTreeHelper.GetParent(visual)
+                : LogicalTreeHelper.GetParent(dep);
+        }
+        return false;
+    }
+
+    private void PushUndo(string description, IReadOnlyList<ConnectionItem> items, bool affectsGroups = false)
+    {
+        if (items.Count == 0) return;
+
+        var snapshots = new List<ItemSnapshot>(items.Count);
+        foreach (var item in items)
+            snapshots.Add(new ItemSnapshot(item, item.Status, item.Group, item.Note, item.RemovedAt));
+
+        while (_undoStack.Count >= MaxUndoEntries)
+            _undoStack.RemoveFirst();
+
+        _undoStack.AddLast(new UndoEntry(description, snapshots, affectsGroups));
+    }
+
+    private void PruneDeletedFromUndo(HashSet<ConnectionItem> deletedSet)
+    {
+        var node = _undoStack.First;
+        while (node != null)
+        {
+            var next = node.Next;
+            var remaining = node.Value.Snapshots.Where(s => !deletedSet.Contains(s.Item)).ToList();
+            if (remaining.Count == 0)
+                _undoStack.Remove(node);
+            else if (remaining.Count != node.Value.Snapshots.Count)
+                node.Value = node.Value with { Snapshots = remaining };
+            node = next;
+        }
+    }
+
+    private async Task UndoLastChangeAsync()
+    {
+        if (_isUndoing) return;
+        if (_undoStack.Count == 0)
+        {
+            TxtStatusBar.Text = "Geri alınacak işlem yok.";
+            return;
+        }
+
+        _isUndoing = true;
+        var entry = _undoStack.Last!.Value;
+        _undoStack.RemoveLast();
+
+        try
+        {
+            var affected = new List<ConnectionItem>(entry.Snapshots.Count);
+            foreach (var snap in entry.Snapshots)
+            {
+                snap.Item.Status = snap.Status;
+                snap.Item.Group = snap.Group;
+                snap.Item.Note = snap.Note;
+                snap.Item.RemovedAt = snap.RemovedAt;
+                affected.Add(snap.Item);
+            }
+
+            TxtStatusBar.Text = $"Geri alınıyor ({affected.Count:N0} kişi)...";
+            if (_db != null) await _db.UpdateItemsAsync(affected, _closingCts.Token);
+            if (entry.AffectsGroups) await RefreshGroupComboAsync(_closingCts.Token);
+            await ApplyFiltersAndStatsAsync();
+            TxtStatusBar.Text = $"Geri alındı: {entry.Description} ({affected.Count:N0} kişi).";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("Geri alma hatası", ex);
+        }
+        finally
+        {
+            _isUndoing = false;
+        }
+    }
+
+    private void GridConnections_LoadingRow(object? sender, DataGridRowEventArgs e)
+    {
+        if (_closingCts.IsCancellationRequested || !_avatarIndexReady) return;
+        if (e.Row.Item is not ConnectionItem item || item.AvatarImage != null || item.Status == ConnectionStatus.Removed) return;
+
+        string key = item.Key;
+        if (!AvatarCacheService.HasCachedPhoto(_cacheDir, key)) return;
+        if (!_avatarLoadingKeys.Add(key)) return;
+
+        _ = LoadRowAvatarAsync(item, key, _closingCts.Token);
+    }
+
+    private async Task LoadRowAvatarAsync(ConnectionItem item, string key, CancellationToken ct)
+    {
+        try
+        {
+            var img = await AvatarCacheService.LoadFromDiskAsync(_cacheDir, key, ct);
+            if (ct.IsCancellationRequested || img == null) return;
+            item.AvatarImage = img;
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            _avatarLoadingKeys.Remove(key);
+        }
+    }
+
+    private async Task RefreshGroupComboAsync(CancellationToken ct)
+    {
+        var source = _allItems;
+        var (filterGroups, assignGroups) = await Task.Run(() =>
+        {
+            var groupSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in source)
+            {
+                if (!string.IsNullOrWhiteSpace(item.Group))
+                    groupSet.Add(item.Group);
+            }
+
+            var sorted = groupSet.OrderBy(g => g, StringComparer.OrdinalIgnoreCase).ToList();
+            var filterList = new List<string>(sorted.Count + 2) { "Tüm Gruplar", "(Grupsuz)" };
+            filterList.AddRange(sorted);
+            return (filterList, sorted);
+        }, ct);
+
+        if (ct.IsCancellationRequested) return;
+
+        _isInitializing = true;
+        string? prev = CmbGroup.SelectedItem as string;
+        CmbGroup.ItemsSource = filterGroups;
+        CmbGroup.SelectedItem = prev != null && filterGroups.Contains(prev) ? prev : "Tüm Gruplar";
+
+        string prevAssign = CmbAssignGroup.Text;
+        CmbAssignGroup.ItemsSource = assignGroups;
+        CmbAssignGroup.Text = prevAssign;
+        _isInitializing = false;
+    }
+
+    private async Task RefreshLocationComboAsync(CancellationToken ct)
+    {
+        var source = _allItems;
+        var locations = await Task.Run(() =>
+        {
+            var locationSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in source)
+            {
+                if (!string.IsNullOrWhiteSpace(item.Location))
+                    locationSet.Add(item.Location);
+            }
+
+            var list = new List<string>(locationSet.Count + 2) { "Tüm Konumlar", "(Konumsuz)" };
+            list.AddRange(locationSet.OrderBy(l => l, StringComparer.OrdinalIgnoreCase));
+            return list;
+        }, ct);
+
+        if (ct.IsCancellationRequested) return;
+
+        _isInitializing = true;
+        string? prev = CmbLocation.SelectedItem as string;
+        CmbLocation.ItemsSource = locations;
+        CmbLocation.SelectedItem = prev != null && locations.Contains(prev) ? prev : "Tüm Konumlar";
+        _isInitializing = false;
+    }
+
+    private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_isInitializing) return;
+        _searchDebounceTimer.Stop();
+        _searchDebounceTimer.Start();
+    }
+
+    private void Filter_Changed(object sender, EventArgs e)
+    {
+        if (_isInitializing) return;
+        _searchDebounceTimer.Stop();
+        _ = ApplyFiltersAndStatsAsync();
+    }
+
+    private FilterSnapshot CaptureFilterSnapshot() => new(
+        _showingRemovedTab,
+        CmbStatus.SelectedItem as string ?? "Tümü",
+        CmbYear.SelectedItem as string ?? "Tüm Yıllar",
+        CmbGroup.SelectedItem as string ?? "Tüm Gruplar",
+        CmbLocation.SelectedItem as string ?? "Tüm Konumlar",
+        CmbInteraction.SelectedItem as string ?? "Tümü",
+        TxtSearch.Text.Trim());
+
+    private void CancelPendingFilter()
+    {
+        var prev = _filterCts;
+        _filterCts = null;
+        if (prev != null)
+        {
+            prev.Cancel();
+            prev.Dispose();
+        }
+    }
+
+    private void ApplyFilterResultToUi(FilterResult result)
+    {
+        _filteredItems = result.Filtered;
+        GridConnections.ItemsSource = _filteredItems;
+
+        StatActive.Text = result.Active.ToString("N0");
+        StatRemoved.Text = result.Removed.ToString("N0");
+        StatKeep.Text = result.Keep.ToString("N0");
+        StatReview.Text = result.Review.ToString("N0");
+        StatRemove.Text = result.Remove.ToString("N0");
+        StatFiltered.Text = result.Filtered.Count.ToString("N0");
+
+        BtnTabActive.Content = $"Aktif Bağlantılar ({result.Active:N0})";
+        BtnTabRemoved.Content = $"Kaldırılanlar ({result.Removed:N0})";
+        UpdateTabStyles();
+        UpdateSelectionCount();
+    }
+
+    private async Task ApplyFiltersAndStatsAsync()
+    {
+        if (_closingCts.IsCancellationRequested) return;
+
+        CancelPendingFilter();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_closingCts.Token);
+        _filterCts = cts;
+
+        var ct = cts.Token;
+        var snapshot = CaptureFilterSnapshot();
+        var source = _allItems;
+
+        try
+        {
+            var result = await Task.Run(() => ComputeFilterAndStats(source, snapshot, ct), ct);
+            if (ct.IsCancellationRequested || !ReferenceEquals(_filterCts, cts)) return;
+
+            ApplyFilterResultToUi(result);
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private static FilterResult ComputeFilterAndStats(List<ConnectionItem> items, FilterSnapshot f, CancellationToken ct)
+    {
+        int active = 0, removed = 0, keep = 0, review = 0, remove = 0;
+
+        bool filterStatus = !f.ShowingRemovedTab && f.Status != "Tümü";
+        bool filterYear = f.Year != "Tüm Yıllar";
+        bool filterUnassignedGroup = f.Group == "(Grupsuz)";
+        bool filterNamedGroup = f.Group != "Tüm Gruplar" && !filterUnassignedGroup;
+        bool filterNoLocation = f.Location == "(Konumsuz)";
+        bool filterNamedLocation = f.Location != "Tüm Konumlar" && !filterNoLocation;
+        bool filterInteraction = f.Interaction != "Tümü";
+        bool hasQuery = f.Query.Length > 0;
+
+        bool fastAllActive = !f.ShowingRemovedTab && !filterStatus && !filterYear &&
+                             !filterUnassignedGroup && !filterNamedGroup &&
+                             !filterNoLocation && !filterNamedLocation &&
+                             !filterInteraction && !hasQuery;
+
+        var filtered = new List<ConnectionItem>(fastAllActive ? items.Count : Math.Min(items.Count, 1024));
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            if ((i & 1023) == 0) ct.ThrowIfCancellationRequested();
+
+            var item = items[i];
+            var st = item.Status;
+
+            if (st == ConnectionStatus.Removed)
+            {
+                removed++;
+                if (fastAllActive) continue;
+            }
+            else
+            {
+                active++;
+                if (st == ConnectionStatus.Keep) keep++;
+                else if (st == ConnectionStatus.Review) review++;
+                else if (st == ConnectionStatus.Remove) remove++;
+
+                if (fastAllActive)
+                {
+                    filtered.Add(item);
+                    continue;
+                }
+            }
+
+            if (f.ShowingRemovedTab)
+            {
+                if (st != ConnectionStatus.Removed) continue;
+            }
+            else
+            {
+                if (st == ConnectionStatus.Removed) continue;
+                if (filterStatus && item.StatusLabel != f.Status) continue;
+            }
+
+            if (filterYear && item.ConnectedYear != f.Year) continue;
+            if (filterUnassignedGroup && !string.IsNullOrWhiteSpace(item.Group)) continue;
+            if (filterNamedGroup && !item.Group.Equals(f.Group, StringComparison.OrdinalIgnoreCase)) continue;
+            if (filterNoLocation && !string.IsNullOrWhiteSpace(item.Location)) continue;
+            if (filterNamedLocation && !item.Location.Equals(f.Location, StringComparison.OrdinalIgnoreCase)) continue;
+            if (filterInteraction && !MatchesInteractionFilter(item, f.Interaction)) continue;
+            if (hasQuery && !MatchesQuery(item, f.Query)) continue;
+
+            filtered.Add(item);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        return new FilterResult(filtered, active, removed, keep, review, remove);
+    }
+
+    private static bool MatchesInteractionFilter(ConnectionItem item, string filter) => filter switch
+    {
+        "Etkileşim Var (Mesaj/Onay)" => item.HasInteraction,
+        "Mesajlaşılanlar" => item.MessageCount > 0,
+        "Onaylaşılanlar" => item.EndorsementCount > 0,
+        "Sıfır Etkileşim (Tanımadıklarım)" => !item.HasInteraction,
+        "Beni Ekleyenler" => item.InvitationDirection == "Beni Ekledi",
+        "Benim Eklediklerim" => item.InvitationDirection == "Ben Ekledim",
+        _ => true
+    };
+
+    private static bool MatchesQuery(ConnectionItem item, string query) =>
+        item.FullName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        item.Location.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        item.Headline.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        item.Url.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        item.Group.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        item.Note.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        item.ConnectedOnRaw.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+    private void UpdateTabStyles()
+    {
+        BtnTabActive.Background = _showingRemovedTab ? IdleTabBgBrush : ActiveTabBrush;
+        BtnTabActive.Foreground = _showingRemovedTab ? IdleTabFgBrush : Brushes.White;
+
+        BtnTabRemoved.Background = _showingRemovedTab ? RemovedTabBrush : IdleTabBgBrush;
+        BtnTabRemoved.Foreground = _showingRemovedTab ? Brushes.White : IdleTabFgBrush;
+
+        ColRemovedAt.Visibility = _showingRemovedTab ? Visibility.Visible : Visibility.Collapsed;
+        BtnRestoreActive.Visibility = _showingRemovedTab ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void BtnTabActive_Click(object sender, RoutedEventArgs e)
+    {
+        _showingRemovedTab = false;
+        ClearCheckedItems();
+        _ = ApplyFiltersAndStatsAsync();
+    }
+
+    private void BtnTabRemoved_Click(object sender, RoutedEventArgs e)
+    {
+        _showingRemovedTab = true;
+        ClearCheckedItems();
+        _ = ApplyFiltersAndStatsAsync();
+    }
+
+    private void StatCard_MouseLeftButtonDown(object sender, MouseButtonEventArgs e) =>
+        _pressedStatCard = sender;
+
+    private bool ConsumeStatClick(object sender)
+    {
+        bool matched = ReferenceEquals(_pressedStatCard, sender);
+        _pressedStatCard = null;
+        return matched && !_isInitializing;
+    }
+
+    private void StatActive_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (!ConsumeStatClick(sender)) return;
+        _isInitializing = true;
+        _showingRemovedTab = false;
+        CmbStatus.SelectedItem = "Tümü";
+        _isInitializing = false;
+        ClearCheckedItems();
+        _ = ApplyFiltersAndStatsAsync();
+        TxtStatusBar.Text = "Aktif bağlantılar filtrelendi.";
+    }
+
+    private void StatRemoved_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (!ConsumeStatClick(sender)) return;
+        _showingRemovedTab = true;
+        ClearCheckedItems();
+        _ = ApplyFiltersAndStatsAsync();
+        TxtStatusBar.Text = "Kaldırılan kişiler listeleniyor.";
+    }
+
+    private void StatKeep_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (!ConsumeStatClick(sender)) return;
+        FilterByStatStatus("Kalsın");
+    }
+
+    private void StatReview_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (!ConsumeStatClick(sender)) return;
+        FilterByStatStatus("İncele");
+    }
+
+    private void StatRemove_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (!ConsumeStatClick(sender)) return;
+        FilterByStatStatus("Silinecek");
+    }
+
+    private void FilterByStatStatus(string statusLabel)
+    {
+        _isInitializing = true;
+        _showingRemovedTab = false;
+        CmbStatus.SelectedItem = statusLabel;
+        _isInitializing = false;
+        ClearCheckedItems();
+        _ = ApplyFiltersAndStatsAsync();
+        TxtStatusBar.Text = $"'{statusLabel}' durumundaki kişiler filtrelendi.";
+    }
+
+    private void ChkSelectAll_Click(object sender, RoutedEventArgs e)
+    {
+        bool check = ChkSelectAll.IsChecked == true;
+        foreach (var item in _filteredItems)
+            item.IsSelected = check;
+        UpdateSelectionCount();
+    }
+
+    private void RowCheckBox_Click(object sender, RoutedEventArgs e) => UpdateSelectionCount();
+
+    private void ClearCheckedItems()
+    {
+        foreach (var item in _allItems)
+        {
+            if (item.IsSelected) item.IsSelected = false;
+        }
+        ChkSelectAll.IsChecked = false;
+    }
+
+    private void UpdateSelectionCount()
+    {
+        int checkedCount = 0;
+        foreach (var item in _filteredItems)
+        {
+            if (item.IsSelected) checkedCount++;
+        }
+
+        TxtSelectedCount.Text = checkedCount > 0
+            ? $"İşaretli: {checkedCount:N0}"
+            : $"Seçili: {GridConnections.SelectedItems.Count:N0}";
+
+        ChkSelectAll.IsChecked = _filteredItems.Count > 0 && checkedCount == _filteredItems.Count;
+    }
+
+    private List<ConnectionItem> GetSelectedItems()
+    {
+        var checkedItems = _filteredItems.Where(x => x.IsSelected).ToList();
+        return checkedItems.Count > 0
+            ? checkedItems
+            : GridConnections.SelectedItems.OfType<ConnectionItem>().ToList();
+    }
+
+    private async Task SetSelectedStatusAsync(ConnectionStatus status, string label)
+    {
+        var selected = GetSelectedItems();
+        if (selected.Count == 0)
+        {
+            TxtStatusBar.Text = "Önce listeden bir veya daha fazla kişi seçin.";
+            return;
+        }
+
+        try
+        {
+            PushUndo($"Durum -> {label}", selected);
+
+            foreach (var item in selected)
+            {
+                item.Status = status;
+                if (status != ConnectionStatus.Removed) item.RemovedAt = "";
+                item.IsSelected = false;
+            }
+
+            TxtStatusBar.Text = $"{selected.Count:N0} kişi kaydediliyor...";
+            if (_db != null) await _db.UpdateItemsAsync(selected, _closingCts.Token);
+            await ApplyFiltersAndStatsAsync();
+            TxtStatusBar.Text = $"{selected.Count:N0} kişi '{label}' olarak güncellendi (SQLite kaydedildi).";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("Durum güncellenemedi", ex);
+        }
+    }
+
+    private void BtnMarkKeep_Click(object sender, RoutedEventArgs e) => _ = SetSelectedStatusAsync(ConnectionStatus.Keep, "Kalsın");
+    private void BtnMarkReview_Click(object sender, RoutedEventArgs e) => _ = SetSelectedStatusAsync(ConnectionStatus.Review, "İncele");
+    private void BtnMarkRemove_Click(object sender, RoutedEventArgs e) => _ = SetSelectedStatusAsync(ConnectionStatus.Remove, "Silinecek");
+    private void BtnMarkClear_Click(object sender, RoutedEventArgs e) => _ = SetSelectedStatusAsync(ConnectionStatus.Unmarked, "İşaretsiz");
+
+    private async void BtnRestoreActive_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedItems().Where(x => x.Status == ConnectionStatus.Removed).ToList();
+        if (selected.Count == 0)
+        {
+            TxtStatusBar.Text = "Aktife geri almak için kaldırılanlardan kişi seçin.";
+            return;
+        }
+
+        try
+        {
+            PushUndo("Aktife Geri Al", selected);
+
+            foreach (var item in selected)
+            {
+                item.Status = ConnectionStatus.Unmarked;
+                item.RemovedAt = "";
+                item.IsSelected = false;
+            }
+
+            TxtStatusBar.Text = $"{selected.Count:N0} kişi aktife geri alınıyor...";
+            if (_db != null) await _db.UpdateItemsAsync(selected, _closingCts.Token);
+            await ApplyFiltersAndStatsAsync();
+            TxtStatusBar.Text = $"{selected.Count:N0} kişi Aktif Bağlantılar'a geri alındı.";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("Aktife geri alma hatası", ex);
+        }
+    }
+
+    private async void BtnDeletePermanent_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedItems();
+        if (selected.Count == 0)
+        {
+            TxtStatusBar.Text = "Kalıcı silmek için listeden kişi seçin.";
+            return;
+        }
+
+        var confirm = MessageBox.Show(
+            $"Seçili {selected.Count:N0} kişi SQLite veritabanından (connections.db) kalıcı olarak silinecek ve bir daha görünmeyecek.\n\nDevam etmek istiyor musunuz?",
+            "Veritabanından Kalıcı Sil",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        try
+        {
+            TxtStatusBar.Text = $"{selected.Count:N0} kişi veritabanından siliniyor...";
+            if (_db != null) await _db.DeleteItemsAsync(selected, _closingCts.Token);
+
+            var deletedSet = selected.ToHashSet();
+            var current = _allItems;
+            _allItems = await Task.Run(() => current.Where(x => !deletedSet.Contains(x)).ToList(), _closingCts.Token);
+            PruneDeletedFromUndo(deletedSet);
+
+            foreach (var item in selected)
+            {
+                if (item.AvatarImage != null) item.AvatarImage = null;
+            }
+
+            var deletedKeys = selected.Select(x => x.Key).ToList();
+            string cacheDir = _cacheDir;
+            await Task.Run(() => AvatarCacheService.DeleteCachedPhotos(cacheDir, deletedKeys));
+
+            await RefreshGroupComboAsync(_closingCts.Token);
+            await RefreshLocationComboAsync(_closingCts.Token);
+            await ApplyFiltersAndStatsAsync();
+            TxtStatusBar.Text = $"{selected.Count:N0} kişi veritabanından kalıcı olarak silindi.";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("Silme hatası", ex);
+        }
+    }
+
+    private async void BtnAssignGroup_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedItems();
+        if (selected.Count == 0)
+        {
+            TxtStatusBar.Text = "Grup atamak için kişi seçin.";
+            return;
+        }
+
+        try
+        {
+            string group = CmbAssignGroup.Text.Trim();
+            PushUndo($"Grup -> {(string.IsNullOrEmpty(group) ? "(Grupsuz)" : group)}", selected, affectsGroups: true);
+
+            foreach (var item in selected)
+            {
+                item.Group = group;
+                item.IsSelected = false;
+            }
+
+            TxtStatusBar.Text = $"{selected.Count:N0} kişi için grup kaydediliyor...";
+            if (_db != null) await _db.UpdateItemsAsync(selected, _closingCts.Token);
+            await RefreshGroupComboAsync(_closingCts.Token);
+            await ApplyFiltersAndStatsAsync();
+            TxtStatusBar.Text = $"{selected.Count:N0} kişi '{(string.IsNullOrEmpty(group) ? "(Grupsuz)" : group)}' grubuna atandı.";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("Grup atama hatası", ex);
+        }
+    }
+
+    private async void BtnAssignNote_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedItems();
+        if (selected.Count == 0)
+        {
+            TxtStatusBar.Text = "Not eklemek için kişi seçin.";
+            return;
+        }
+
+        try
+        {
+            string note = TxtAssignNote.Text.Trim();
+            PushUndo("Not Güncelleme", selected);
+
+            foreach (var item in selected)
+            {
+                item.Note = note;
+                item.IsSelected = false;
+            }
+
+            TxtStatusBar.Text = $"{selected.Count:N0} kişi için not kaydediliyor...";
+            if (_db != null) await _db.UpdateItemsAsync(selected, _closingCts.Token);
+            UpdateSelectionCount();
+            TxtStatusBar.Text = $"{selected.Count:N0} kişiye not eklendi.";
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("Not ekleme hatası", ex);
+        }
+    }
+
+    private void BtnOpenProfiles_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedItems().Where(x => !string.IsNullOrWhiteSpace(x.Url)).Take(5).ToList();
+        if (selected.Count == 0)
+        {
+            TxtStatusBar.Text = "Geçerli LinkedIn URL'sine sahip seçili kişi yok.";
+            return;
+        }
+
+        foreach (var item in selected)
+            OpenUrl(item.Url);
+
+        TxtStatusBar.Text = $"{selected.Count} profil dış tarayıcıda açıldı (en fazla 5).";
+    }
+
+    private void GridConnections_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (GridConnections.SelectedItem is ConnectionItem item && !string.IsNullOrWhiteSpace(item.Url))
+        {
+            if (_webReady && LinkedInWebView.CoreWebView2 != null)
+            {
+                _activePreviewItem = item;
+                LinkedInWebView.CoreWebView2.Navigate(item.Url);
+                TxtStatusBar.Text = $"Önizleniyor: {item.FullName}";
+            }
+            else
+            {
+                OpenUrl(item.Url);
+            }
+        }
+    }
+
+    private void GridConnections_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateSelectionCount();
+
+        if (_lazyScanCts != null || _removeQueueCts != null) return;
+        if (IsInsideCheckBox(Mouse.DirectlyOver as DependencyObject)) return;
+        if (ChkAutoPreview.IsChecked == true && GridConnections.SelectedItems.Count == 1 &&
+            GridConnections.SelectedItem is ConnectionItem item &&
+            !string.IsNullOrWhiteSpace(item.Url) && _webReady && LinkedInWebView.CoreWebView2 != null)
+        {
+            _activePreviewItem = item;
+            LinkedInWebView.CoreWebView2.Navigate(item.Url);
+            TxtStatusBar.Text = $"Önizleniyor: {item.FullName}";
+        }
+    }
+
+    private static bool IsInsideCheckBox(DependencyObject? dep)
+    {
+        while (dep != null)
+        {
+            if (dep is CheckBox) return true;
+            dep = dep is Visual visual
+                ? VisualTreeHelper.GetParent(visual)
+                : LogicalTreeHelper.GetParent(dep);
+        }
+        return false;
+    }
+
+    private async Task<bool> NavigateAndWaitAsync(string url, CancellationToken token)
+    {
+        if (!_webReady || LinkedInWebView.CoreWebView2 == null) return false;
+        _navTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        LinkedInWebView.CoreWebView2.Navigate(url);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(15));
+        using var reg = timeoutCts.Token.Register(() => _navTcs.TrySetResult(false));
+        return await _navTcs.Task;
+    }
+
+    private async Task<(bool Success, string Message)> RemoveConnectionInWebViewAsync(ConnectionItem item, CancellationToken token)
+    {
+        if (!_webReady || LinkedInWebView.CoreWebView2 == null)
+            return (false, "WebView2 hazır değil.");
+
+        try
+        {
+            string currentUrl = LinkedInWebView.Source?.ToString() ?? "";
+            string targetSlug = item.Url.TrimEnd('/').Split('/').LastOrDefault() ?? "";
+            if (string.IsNullOrEmpty(targetSlug) || !currentUrl.Contains(targetSlug, StringComparison.OrdinalIgnoreCase))
+            {
+                _activePreviewItem = item;
+                await NavigateAndWaitAsync(item.Url, token);
+                await Task.Delay(2200, token);
+            }
+
+            string moreRaw = await LinkedInWebView.CoreWebView2.ExecuteScriptAsync(ClickMoreButtonJs);
+            string moreRes = JsonSerializer.Deserialize<string>(moreRaw) ?? "";
+            if (moreRes != "clicked")
+                return (false, "'Daha fazla / …' butonu bulunamadı.");
+
+            await Task.Delay(800, token);
+
+            string removeRaw = await LinkedInWebView.CoreWebView2.ExecuteScriptAsync(ClickRemoveConnectionJs);
+            string removeRes = JsonSerializer.Deserialize<string>(removeRaw) ?? "";
+            if (removeRes != "clicked")
+                return (false, "'Bağlantıyı kaldır' seçeneği bulunamadı (zaten kaldırılmış olabilir).");
+
+            await Task.Delay(700, token);
+
+            string confirmRaw = await LinkedInWebView.CoreWebView2.ExecuteScriptAsync(ConfirmRemoveModalJs);
+            string confirmRes = JsonSerializer.Deserialize<string>(confirmRaw) ?? "";
+            if (confirmRes == "no_confirm_btn")
+                return (false, "Onay penceresinde 'Kaldır' butonu bulunamadı — kişi kaldırılmadı.");
+
+            item.Status = ConnectionStatus.Removed;
+            item.RemovedAt = DateTime.Now.ToString("dd.MM.yyyy HH:mm");
+            item.AvatarImage = null;
+            string cacheDir = _cacheDir;
+            string key = item.Key;
+            await Task.Run(() => AvatarCacheService.DeleteCachedPhoto(cacheDir, key));
+            if (_db != null) await _db.UpdateItemsAsync(new[] { item }, token);
+            return (true, $"Bağlantı kaldırıldı ve Kaldırılanlar'a taşındı: {item.FullName}");
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogError($"Bağlantı kaldırılamadı ({item.FullName})", ex, updateStatus: false);
+            return (false, $"Kaldırma sırasında hata oluştu: {ex.Message}");
+        }
+    }
+
+    private async void BtnRemoveSingle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_removeQueueCts != null)
+        {
+            TxtStatusBar.Text = "Kaldırma kuyruğu çalışırken tekli kaldırma yapılamaz.";
+            return;
+        }
+
+        var item = _activePreviewItem ?? (GridConnections.SelectedItem as ConnectionItem);
+        if (item == null || string.IsNullOrWhiteSpace(item.Url))
+        {
+            MessageBox.Show("Önce listeden geçerli bir kişi seçin.", "Bilgi", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var confirm = MessageBox.Show(
+            $"{item.FullName} kişisini LinkedIn bağlantılarınızdan kaldırmak istiyor musunuz?",
+            "Bağlantıyı Kaldır",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        BtnRemoveSingle.IsEnabled = false;
+        try
+        {
+            TxtStatusBar.Text = $"Kaldırılıyor: {item.FullName}...";
+            var (ok, msg) = await RemoveConnectionInWebViewAsync(item, _closingCts.Token);
+            TxtStatusBar.Text = msg;
+            await ApplyFiltersAndStatsAsync();
+            if (!ok)
+                MessageBox.Show(msg, "Kaldırma Başarısız", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            BtnRemoveSingle.IsEnabled = true;
+        }
+    }
+
+    private static int ParseClampedInt(TextBox box, int fallback, int min, int max)
+    {
+        int value = int.TryParse(box.Text.Trim(), out int parsed) ? parsed : fallback;
+        value = Math.Clamp(value, min, max);
+        string text = value.ToString();
+        if (box.Text != text) box.Text = text;
+        return value;
+    }
+
+    private async void BtnRemoveQueue_Click(object sender, RoutedEventArgs e)
+    {
+        if (_removeQueueCts != null)
+        {
+            _removeQueueCts.Cancel();
+            return;
+        }
+
+        if (!_webReady || LinkedInWebView.CoreWebView2 == null)
+        {
+            MessageBox.Show("WebView2 henüz hazır değil.", "Bilgi", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        int maxBatch = ParseClampedInt(TxtQueueLimit, 25, 1, 100);
+        int minDelaySec = ParseClampedInt(TxtDelayMin, 5, 1, 60);
+        int maxDelaySec = ParseClampedInt(TxtDelayMax, 9, minDelaySec, 120);
+
+        var source = _allItems;
+        var queue = await Task.Run(() => source
+            .Where(x => x.Status == ConnectionStatus.Remove && !string.IsNullOrWhiteSpace(x.Url))
+            .Take(maxBatch)
+            .ToList());
+
+        if (queue.Count == 0)
+        {
+            MessageBox.Show("Listede 'Silinecek' olarak işaretlenmiş aktif kişi yok.", "Bilgi", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var confirm = MessageBox.Show(
+            $"'{queue.Count}' kişi (oturum limiti: {maxBatch}) LinkedIn'den sırayla kaldırılacak.\n" +
+            $"Her işlem arasında {minDelaySec}-{maxDelaySec} saniye rastgele bekleme uygulanır.\n\nDevam etmek istiyor musunuz?",
+            "Toplu Bağlantı Kaldırma Onayı",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        _lazyScanCts?.Cancel();
+        _removeQueueCts = CancellationTokenSource.CreateLinkedTokenSource(_closingCts.Token);
+        var token = _removeQueueCts.Token;
+        BtnRemoveQueue.Content = "Kuyruğu Durdur";
+        BtnRemoveQueue.Background = DangerActiveBrush;
+
+        int removed = 0;
+        int failed = 0;
+        try
+        {
+            for (int i = 0; i < queue.Count; i++)
+            {
+                if (token.IsCancellationRequested) break;
+                var item = queue[i];
+                TxtStatusBar.Text = $"Kuyruk ({i + 1}/{queue.Count}): {item.FullName} kaldırılıyor...";
+                var (ok, msg) = await RemoveConnectionInWebViewAsync(item, token);
+                if (ok) removed++; else failed++;
+                await ApplyFiltersAndStatsAsync();
+
+                if (i + 1 < queue.Count && !token.IsCancellationRequested)
+                {
+                    int waitMs = Random.Shared.Next(minDelaySec * 1000, maxDelaySec * 1000 + 1);
+                    TxtStatusBar.Text = $"{msg} — Sonraki kişi için {waitMs / 1000.0:F1} sn bekleniyor...";
+                    await Task.Delay(waitMs, token);
+                }
+            }
+
+            TxtStatusBar.Text = $"Kuyruk tamamlandı: {removed} kaldırıldı, {failed} başarısız.";
+        }
+        catch (OperationCanceledException)
+        {
+            TxtStatusBar.Text = $"Kuyruk durduruldu ({removed} kaldırıldı, {failed} başarısız).";
+        }
+        finally
+        {
+            _removeQueueCts.Dispose();
+            _removeQueueCts = null;
+            BtnRemoveQueue.Content = "Kuyruğu Kaldır";
+            BtnRemoveQueue.Background = RemoveQueueIdleBrush;
+        }
+    }
+
+    private async void BtnLazyLoadPhotos_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lazyScanCts != null)
+        {
+            _lazyScanCts.Cancel();
+            return;
+        }
+
+        if (!_webReady || LinkedInWebView.CoreWebView2 == null)
+        {
+            MessageBox.Show("WebView2 henüz hazır değil.", "Bilgi", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        int photoLimit = ParseClampedInt(TxtPhotoLimit, 20, 1, 100);
+
+        List<ConnectionItem> visibleUncached;
+        try
+        {
+            visibleUncached = await GetVisibleUncachedItemsAsync(photoLimit, _closingCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (visibleUncached.Count == 0)
+        {
+            TxtStatusBar.Text = "Ekranda fotoğrafı önbelleklenmemiş kişi yok.";
+            return;
+        }
+
+        _lazyScanCts = CancellationTokenSource.CreateLinkedTokenSource(_closingCts.Token);
+        var token = _lazyScanCts.Token;
+        BtnLazyLoadPhotos.Content = "Taramayı Durdur";
+        BtnLazyLoadPhotos.Background = DangerActiveBrush;
+
+        int done = 0;
+        try
+        {
+            foreach (var item in visibleUncached)
+            {
+                if (token.IsCancellationRequested) break;
+                _activePreviewItem = item;
+                TxtStatusBar.Text = $"Lazy foto yükleniyor ({done + 1}/{visibleUncached.Count}): {item.FullName}...";
+
+                await NavigateAndWaitAsync(item.Url, token);
+                await Task.Delay(1200, token);
+                await ExtractMetadataForItemAsync(item);
+                done++;
+            }
+
+            TxtStatusBar.Text = token.IsCancellationRequested
+                ? $"Tarama durduruldu ({done} kişi işlendi)."
+                : $"Görünen {done} kişinin fotoğraf ve konum bilgisi önbelleklendi.";
+        }
+        catch (OperationCanceledException)
+        {
+            TxtStatusBar.Text = "Lazy foto yükleme durduruldu.";
+        }
+        finally
+        {
+            _lazyScanCts.Dispose();
+            _lazyScanCts = null;
+            BtnLazyLoadPhotos.Content = "Fotoları Yükle";
+            BtnLazyLoadPhotos.Background = LazyPhotoIdleBrush;
+        }
+    }
+
+    private async Task<List<ConnectionItem>> GetVisibleUncachedItemsAsync(int maxCount, CancellationToken ct)
+    {
+        var scrollViewer = FindVisualChild<ScrollViewer>(GridConnections);
+        int startIndex = scrollViewer != null ? Math.Max(0, (int)scrollViewer.VerticalOffset) : 0;
+
+        var candidates = new List<ConnectionItem>();
+        int total = GridConnections.Items.Count;
+        for (int i = startIndex; i < total && candidates.Count < maxCount * 4; i++)
+        {
+            if (GridConnections.Items[i] is ConnectionItem item &&
+                item.Status != ConnectionStatus.Removed &&
+                item.AvatarImage == null &&
+                !string.IsNullOrWhiteSpace(item.Url))
+            {
+                candidates.Add(item);
+            }
+        }
+
+        string cacheDir = _cacheDir;
+        return await Task.Run(() =>
+        {
+            var result = new List<ConnectionItem>(maxCount);
+            foreach (var item in candidates)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!AvatarCacheService.HasCachedPhoto(cacheDir, item.Key))
+                {
+                    result.Add(item);
+                    if (result.Count >= maxCount) break;
+                }
+            }
+            return result;
+        }, ct);
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T typed) return typed;
+            var found = FindVisualChild<T>(child);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private void BtnWebHome_Click(object sender, RoutedEventArgs e)
+    {
+        if (_webReady && LinkedInWebView.CoreWebView2 != null)
+            LinkedInWebView.CoreWebView2.Navigate("https://www.linkedin.com/feed/");
+    }
+
+    private async void BtnExtractNow_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activePreviewItem != null)
+            await ExtractMetadataForItemAsync(_activePreviewItem);
+    }
+
+    private void BtnResetFilters_Click(object sender, RoutedEventArgs e)
+    {
+        _searchDebounceTimer.Stop();
+        _isInitializing = true;
+        TxtSearch.Text = "";
+        CmbYear.SelectedIndex = 0;
+        CmbStatus.SelectedIndex = 0;
+        CmbGroup.SelectedIndex = 0;
+        CmbLocation.SelectedIndex = 0;
+        CmbInteraction.SelectedIndex = 0;
+        _isInitializing = false;
+        _ = ApplyFiltersAndStatsAsync();
+        TxtStatusBar.Text = "Filtreler sıfırlandı.";
+    }
+
+    private async void BtnImportCsv_Click(object sender, RoutedEventArgs e)
+    {
+        if (_db == null) return;
+        var dlg = new OpenFileDialog
+        {
+            Filter = "CSV Dosyaları (*.csv)|*.csv|Tüm Dosyalar (*.*)|*.*",
+            Title = "SQLite'a İçe Aktarılacak Connections.csv Seçin"
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            TxtStatusBar.Text = "CSV içe aktarılıyor...";
+            var (added, existing) = await _db.ImportFromCsvAsync(dlg.FileName, _closingCts.Token);
+            await LoadFromDatabaseAsync(_closingCts.Token);
+            TxtStatusBar.Text = $"CSV içe aktarıldı: {added:N0} yeni kayıt eklendi, {existing:N0} mevcut kayıt korundu.";
+            MessageBox.Show(
+                $"{added:N0} yeni kayıt SQLite veritabanına eklendi.\n{existing:N0} mevcut kayıt (grup/not/kaldırılan durumları) korundu.",
+                "CSV İçe Aktarma",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("CSV içe aktarma hatası", ex);
+        }
+    }
+
+    private void BtnLinkedInRegionSearch_Click(object sender, RoutedEventArgs e)
+    {
+        const string url = "https://www.linkedin.com/search/results/people/?network=%5B%22F%22%5D";
+        if (_webReady && LinkedInWebView.CoreWebView2 != null)
+        {
+            _activePreviewItem = null;
+            LinkedInWebView.CoreWebView2.Navigate(url);
+            TxtStatusBar.Text = "Sağ panelde LinkedIn 1. derece kişi araması açıldı (Konum filtresi ekleyebilirsiniz).";
+        }
+        else
+        {
+            OpenUrl(url);
+        }
+    }
+
+    private async void BtnExportRemove_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new SaveFileDialog
+        {
+            Filter = "Silinecekler Kuyruğu (*.csv)|*.csv|Tüm Bağlantılar - Tam Yedek (*.csv)|*.csv",
+            FileName = "remove_queue.csv",
+            Title = "CSV Dışa Aktar",
+            InitialDirectory = Directory.Exists(_dataDir) ? _dataDir : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            var source = _allItems;
+            if (dlg.FilterIndex == 2)
+            {
+                if (source.Count == 0)
+                {
+                    MessageBox.Show("Dışa aktarılacak kayıt yok.", "Bilgi", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+
+                TxtStatusBar.Text = "Tüm bağlantılar CSV olarak dışa aktarılıyor...";
+                await CsvService.ExportAllConnectionsAsync(dlg.FileName, source, _closingCts.Token);
+                TxtStatusBar.Text = $"{source.Count:N0} kişi (tam yedek) dışa aktarıldı: {dlg.FileName}";
+                MessageBox.Show($"{source.Count:N0} kişi '{dlg.FileName}' dosyasına aktarıldı.", "Dışa Aktarma Tamamlandı", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else
+            {
+                int count = await Task.Run(() =>
+                    source.Count(x => x.Status == ConnectionStatus.Remove && !string.IsNullOrWhiteSpace(x.Url)),
+                    _closingCts.Token);
+
+                if (count == 0)
+                {
+                    MessageBox.Show("Henüz 'Silinecek' olarak işaretlenmiş aktif kişi yok.", "Bilgi", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+
+                TxtStatusBar.Text = "Silinecekler kuyruğu dışa aktarılıyor...";
+                await CsvService.ExportRemoveQueueAsync(dlg.FileName, source, _closingCts.Token);
+                TxtStatusBar.Text = $"{count:N0} kişi dışa aktarıldı: {dlg.FileName}";
+                MessageBox.Show($"{count:N0} kişi '{dlg.FileName}' dosyasına aktarıldı.", "Dışa Aktarma Tamamlandı", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("CSV dışa aktarma hatası", ex);
+        }
+    }
+
+    private async void BtnBackupDb_Click(object sender, RoutedEventArgs e)
+    {
+        if (_db == null)
+        {
+            TxtStatusBar.Text = "Veritabanı henüz hazır değil.";
+            return;
+        }
+
+        var dlg = new SaveFileDialog
+        {
+            Filter = "SQLite Veritabanı (*.db)|*.db|Tüm Dosyalar (*.*)|*.*",
+            FileName = $"connections_backup_{DateTime.Now:yyyyMMdd_HHmm}.db",
+            Title = "SQLite Veritabanını Yedekle",
+            InitialDirectory = Directory.Exists(_dataDir) ? _dataDir : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            TxtStatusBar.Text = "Veritabanı yedekleniyor...";
+            await _db.BackupDatabaseAsync(dlg.FileName, _closingCts.Token);
+            TxtStatusBar.Text = $"Veritabanı yedeği alındı: {dlg.FileName}";
+            MessageBox.Show($"SQLite veritabanı başarıyla yedeklendi:\n{dlg.FileName}", "DB Yedekleme Tamamlandı", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("DB yedekleme hatası", ex);
+            MessageBox.Show($"Yedekleme başarısız:\n{ex.Message}", "Yedekleme Hatası", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void OpenUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            LogError("Tarayıcı açılamadı", ex);
+        }
+    }
+}

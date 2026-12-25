@@ -1,0 +1,26 @@
+# Personal LinkedIn data & local databases (NEVER commit!)
+*.csv
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+connections_state.json
+
+# Embedded WebView2 session, cookies & caches (NEVER commit!)
+webview_profile/
+photo_cache/
+LinkedInManager/Assets/csv/
+
+# Logs & temporary files
+*.log
+error.log
+*.tmp
+
+# .NET / Visual Studio build artifacts
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.cache
