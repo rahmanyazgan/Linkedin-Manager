@@ -489,7 +489,7 @@ public partial class MainWindow : Window
 
         string[] candidates =
         [
-            Path.Combine(dataDir, "LinkedInManager", "Assets", "csv"),
+            Path.Combine(dataDir, "desktop-csharp", "Assets", "csv"),
             Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Assets", "csv")),
             Path.Combine(dataDir, "Assets", "csv"),
             Path.Combine(AppContext.BaseDirectory, "Assets", "csv")

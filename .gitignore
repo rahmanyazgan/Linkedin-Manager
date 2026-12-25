@@ -10,16 +10,18 @@ connections_state.json
 # Embedded WebView2 session, cookies & caches (NEVER commit!)
 webview_profile/
 photo_cache/
-LinkedInManager/Assets/csv/
+desktop-csharp/Assets/csv/
 
 # Logs & temporary files
 *.log
 error.log
 *.tmp
 
-# .NET / Visual Studio build artifacts
+# .NET / Visual Studio build & packaging artifacts
 bin/
 obj/
+publish/
+dist/
 .vs/
 *.user
 *.suo

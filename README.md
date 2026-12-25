@@ -34,14 +34,21 @@ On binlerce LinkedIn bağlantınızı yerel **SQLite** veritabanı üzerinde hı
 
 ## Kurulum ve Çalıştırma / Build & Run
 
-### 1. Masaüstü — Windows (.NET 10 WPF) — `LinkedInManager/`
+### 1. Masaüstü — Windows (.NET 10 WPF) — `desktop-csharp/`
 - Windows 10 / 11, [.NET 10 SDK](https://dotnet.microsoft.com/), Microsoft Edge WebView2 Runtime
 
 ```powershell
 git clone https://github.com/rahmanyazgan/linkedin-manager.git
-cd linkedin-manager
-dotnet build .\LinkedInManager\LinkedInManager.csproj -c Release
-.\LinkedInManager\bin\Release\net10.0-windows\LinkedInManager.exe
+cd linkedin-manager\desktop-csharp
+
+# Geliştirme / hızlı derleme
+dotnet build .\LinkedInManager.csproj -c Release
+
+# Bağımsız tek dosya EXE üretme -> desktop-csharp\dist\LinkedInManager.exe
+.\build_exe.ps1
+
+# Windows Setup kurulum paketi üretme (Inno Setup 6 gerektirir) -> desktop-csharp\dist\LinkedInManager-Setup-1.0.0.exe
+.\build_setup.ps1
 ```
 
 ### 2. Android Tablet (Kotlin + Jetpack Compose) — `mobile-kotlin/`
