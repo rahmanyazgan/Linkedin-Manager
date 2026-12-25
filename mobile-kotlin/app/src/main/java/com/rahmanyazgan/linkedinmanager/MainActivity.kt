@@ -212,8 +212,9 @@ private fun TabletRootScreen(vm: MainViewModel) {
         delay(3000)
     }
 
-    suspend fun scrapeSentInvitations(wv: WebView): List<InvitationItem> {
+    suspend fun scrapeSentInvitations(wv: WebView): Pair<List<InvitationItem>, Map<String, String>> {
         val found = LinkedHashMap<String, InvitationItem>()
+        val photos = LinkedHashMap<String, String>()
         vm.activePreviewItem = null
         if ((wv.url ?: "").contains("invitation-manager/sent", ignoreCase = true)) {
             evalJsSuspend(wv, "(() => { window.scrollTo(0, 0); return 'ok'; })();")
@@ -233,6 +234,8 @@ private fun TabletRootScreen(vm: MainViewModel) {
                 val name = o.optString("name", slug)
                 if (slug.isEmpty() && name.isBlank()) continue
                 val item = CsvParser.liveSentInvitation(slug, name, o.optString("sent", ""))
+                val photo = o.optString("photo", "")
+                if (photo.isNotBlank()) photos[item.key] = photo
                 if (item.key !in found) found[item.key] = item
             }
             vm.invSyncCount = found.size
@@ -242,7 +245,7 @@ private fun TabletRootScreen(vm: MainViewModel) {
             evalJsSuspend(wv, LinkedInJs.LOAD_MORE_SENT)
             delay(1800)
         }
-        return found.values.toList()
+        return found.values.toList() to photos
     }
 
     suspend fun withdrawSingleInWebView(wv: WebView, inv: InvitationItem): Boolean {
@@ -586,14 +589,14 @@ private fun TabletRootScreen(vm: MainViewModel) {
                                     vm.statusMessage = Loc.s("Gönderilen davetiyeler taranıyor...", "Scanning sent invitations...")
                                     invSyncJob = scope.launch {
                                         try {
-                                            val live = scrapeSentInvitations(wv)
+                                            val (live, photos) = scrapeSentInvitations(wv)
                                             if (live.isEmpty()) {
                                                 vm.statusMessage = Loc.s(
                                                     "Gönderilenler sayfasında bekleyen davetiye bulunamadı (oturumu kontrol edin).",
                                                     "No pending sent invitations found (check LinkedIn session)."
                                                 )
                                             } else {
-                                                vm.saveLiveSentInvitations(live)
+                                                vm.saveLiveSentInvitations(live, photos)
                                             }
                                         } catch (_: CancellationException) {
                                         } finally {
@@ -669,7 +672,7 @@ private fun TabletRootScreen(vm: MainViewModel) {
                         ) {
                             val allInvChecked = vm.filteredInvitations.isNotEmpty() && vm.filteredInvitations.all { vm.selectedInvKeys[it.key] == true }
                             Checkbox(checked = allInvChecked, onCheckedChange = { vm.toggleInvSelectAllVisible() }, modifier = Modifier.size(28.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(42.dp))
                             Text(Loc.s("Ad Soyad / Mesaj", "Name / Message"), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.4f))
                             Text(Loc.s("Yön / Tarih", "Dir / Date"), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.9f))
                             Text(Loc.s("Durum", "Status"), fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(90.dp))
@@ -681,6 +684,12 @@ private fun TabletRootScreen(vm: MainViewModel) {
                             items(vm.filteredInvitations, key = { it.key }) { inv ->
                                 val checked = vm.selectedInvKeys[inv.key] == true
                                 val active = vm.activeInvitation?.key == inv.key
+                                var invBmp by remember(inv.key, vm.avatarRefreshTick) { mutableStateOf<Bitmap?>(vm.avatarCache.getMemoryBitmap(inv.key)) }
+                                LaunchedEffect(inv.key, vm.avatarRefreshTick) {
+                                    if (invBmp == null && vm.avatarCache.hasCachedPhoto(inv.key)) {
+                                        invBmp = vm.avatarCache.loadFromDisk(inv.key)
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -697,6 +706,18 @@ private fun TabletRootScreen(vm: MainViewModel) {
                                 ) {
                                     Checkbox(checked = checked, onCheckedChange = { vm.toggleInvSelect(inv.key) }, modifier = Modifier.size(28.dp))
                                     Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier.size(34.dp).clip(CircleShape).background(Color(0xFFDBEAFE)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        val loaded = invBmp
+                                        if (loaded != null) {
+                                            Image(bitmap = loaded.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                        } else {
+                                            Text(inv.initials, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1E40AF))
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
                                     Column(modifier = Modifier.weight(1.4f)) {
                                         Text(inv.personName, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         if (inv.message.isNotBlank()) {

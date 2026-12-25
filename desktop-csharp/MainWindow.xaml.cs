@@ -130,10 +130,15 @@ public partial class MainWindow : Window
                         .find(Boolean) : '';
                     const name = nameFromLink || lines.find(l => normTxt(l) !== btnTxt && !/^(withdraw|geri\s*cek|geri\s*al)$/.test(normTxt(l))) || slug;
                     const sent = lines.find(l => /sent|ago|gonderil|once|bugun|dun|today|yesterday/.test(normTxt(l)) && l !== name) || '';
+                    const img = Array.from(card.querySelectorAll('img')).find(i => {
+                        const s = i.src || '';
+                        return s.includes('media.licdn.com/dms/image') && !s.includes('company-logo') && !s.includes('background');
+                    });
+                    const photo = img ? img.src : '';
                     const key = slug || ('name:' + normTxt(name));
                     if (!key || seenKeys.has(key)) continue;
                     seenKeys.add(key);
-                    list.push({ slug, name, sent, el: card, btn });
+                    list.push({ slug, name, sent, photo, el: card, btn });
                 }
             }
             return list;
@@ -156,7 +161,7 @@ public partial class MainWindow : Window
     })();";
 
     private const string ScrapeSentJs = "(() => {" + SentPageHelpersJs + @"
-        return JSON.stringify(getCards().map(c => ({ slug: c.slug, name: c.name, sent: c.sent })));
+        return JSON.stringify(getCards().map(c => ({ slug: c.slug, name: c.name, sent: c.sent, photo: c.photo })));
     })();";
 
     private const string LoadMoreSentJs = "(() => {" + SentPageHelpersJs + @"
@@ -532,6 +537,7 @@ public partial class MainWindow : Window
         BtnWithdrawQueue.Content = _withdrawQueueCts != null
             ? Loc.S("İptali Durdur", "Stop Withdraw")
             : Loc.S("Seçilenleri İptal Et", "Withdraw Selected");
+        ColInvPhoto.Header = Loc.S("Foto", "Photo");
         ColInvName.Header = Loc.S("Ad Soyad", "Full Name");
         ColInvDirection.Header = Loc.S("Yön", "Direction");
         ColInvDate.Header = Loc.S("Gönderim Tarihi", "Sent At");
@@ -1429,6 +1435,30 @@ public partial class MainWindow : Window
         foreach (var inv in _filteredInvitations) inv.IsSelected = check;
     }
 
+    private void GridInvitations_LoadingRow(object? sender, DataGridRowEventArgs e)
+    {
+        if (_closingCts.IsCancellationRequested || !_avatarIndexReady) return;
+        if (e.Row.Item is not InvitationItem item || item.AvatarImage != null) return;
+
+        string key = item.Key;
+        if (!AvatarCacheService.HasCachedPhoto(_cacheDir, key)) return;
+        if (!_avatarLoadingKeys.Add(key)) return;
+
+        _ = LoadInvitationRowAvatarAsync(item, key, _closingCts.Token);
+    }
+
+    private async Task LoadInvitationRowAvatarAsync(InvitationItem item, string key, CancellationToken ct)
+    {
+        try
+        {
+            var img = await AvatarCacheService.LoadFromDiskAsync(_cacheDir, key, ct);
+            if (ct.IsCancellationRequested || img == null) return;
+            item.AvatarImage = img;
+        }
+        catch (OperationCanceledException) { }
+        finally { _avatarLoadingKeys.Remove(key); }
+    }
+
     private void GridInvitations_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_withdrawQueueCts != null) return;
@@ -1520,9 +1550,10 @@ public partial class MainWindow : Window
         };
     }
 
-    private async Task<List<InvitationItem>> ScrapeSentInvitationsAsync(CancellationToken token)
+    private async Task<(List<InvitationItem> Items, Dictionary<string, string> PhotoUrls)> ScrapeSentInvitationsAsync(CancellationToken token)
     {
         var found = new Dictionary<string, InvitationItem>(StringComparer.Ordinal);
+        var photos = new Dictionary<string, string>(StringComparer.Ordinal);
         _activePreviewItem = null;
         if ((LinkedInWebView.Source?.ToString() ?? "").Contains("invitation-manager/sent", StringComparison.OrdinalIgnoreCase))
         {
@@ -1546,6 +1577,8 @@ public partial class MainWindow : Window
                     string name = el.GetProperty("name").GetString() ?? slug;
                     if (slug.Length == 0 && name.Length == 0) continue;
                     string key = slug.Length > 0 ? $"OUTGOING:{slug}" : $"OUTGOING:name:{name.ToLowerInvariant()}";
+                    string photo = el.TryGetProperty("photo", out var p) ? p.GetString() ?? "" : "";
+                    if (photo.Length > 0) photos[key] = photo;
                     if (found.ContainsKey(key)) continue;
                     var date = EstimateSentDate(el.GetProperty("sent").GetString() ?? "");
                     found[key] = new InvitationItem
@@ -1566,7 +1599,33 @@ public partial class MainWindow : Window
             await ExecJsAsync(LoadMoreSentJs);
             await Task.Delay(1800, token);
         }
-        return found.Values.ToList();
+        return (found.Values.ToList(), photos);
+    }
+
+    private async Task DownloadInvitationPhotosAsync(Dictionary<string, string> photoUrls, CancellationToken token)
+    {
+        if (photoUrls.Count == 0) return;
+        var byKey = _allInvitations.ToDictionary(x => x.Key, StringComparer.Ordinal);
+        using var gate = new SemaphoreSlim(6);
+        int done = 0, total = photoUrls.Count;
+        var tasks = photoUrls.Select(async kv =>
+        {
+            await gate.WaitAsync(token);
+            try
+            {
+                var img = await AvatarCacheService.DownloadAndCacheAsync(_cacheDir, kv.Key, kv.Value, token);
+                if (img != null && byKey.TryGetValue(kv.Key, out var inv))
+                    _ = Dispatcher.InvokeAsync(() => inv.AvatarImage = img);
+            }
+            finally
+            {
+                gate.Release();
+                int c = Interlocked.Increment(ref done);
+                if (c % 10 == 0 || c == total)
+                    _ = Dispatcher.InvokeAsync(() => BtnSyncInvitations.Content = Loc.F("Fotolar ({0}/{1})", "Photos ({0}/{1})", c, total));
+            }
+        });
+        await Task.WhenAll(tasks);
     }
 
     private async void BtnSyncInvitations_Click(object sender, RoutedEventArgs e)
@@ -1578,7 +1637,7 @@ public partial class MainWindow : Window
         BtnSyncInvitations.Content = Loc.S("Taramayı Durdur", "Stop Sync");
         try
         {
-            var live = await ScrapeSentInvitationsAsync(_invSyncCts.Token);
+            var (live, photoUrls) = await ScrapeSentInvitationsAsync(_invSyncCts.Token);
             if (live.Count == 0)
             {
                 MessageBox.Show(
@@ -1591,9 +1650,11 @@ public partial class MainWindow : Window
             await LoadInvitationsFromDbAsync(_closingCts.Token);
             CmbInvFilter.SelectedIndex = 0;
             ApplyInvitationsFilter();
+            if (photoUrls.Count > 0)
+                await DownloadInvitationPhotosAsync(photoUrls, _invSyncCts.Token);
             MessageBox.Show(
-                Loc.F("{0:N0} bekleyen davetiye bulundu ({1:N0} yeni). Artık listede olmayan {2:N0} kayıt kapatıldı.",
-                      "{0:N0} pending invitations found ({1:N0} new). {2:N0} no longer listed were closed.", live.Count, added, closed),
+                Loc.F("{0:N0} bekleyen davetiye bulundu ({1:N0} yeni, {2:N0} foto indirildi). Artık listede olmayan {3:N0} kayıt kapatıldı.",
+                      "{0:N0} pending invitations found ({1:N0} new, {2:N0} photos cached). {3:N0} no longer listed were closed.", live.Count, added, photoUrls.Count, closed),
                 Loc.S("Senkronizasyon Tamamlandı", "Sync Completed"), MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (OperationCanceledException) { }

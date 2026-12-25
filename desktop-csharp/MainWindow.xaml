@@ -334,7 +334,8 @@
                               GridLinesVisibility="Horizontal"
                               HorizontalGridLinesBrush="#E5E7EB"
                               AlternatingRowBackground="#F9FAFB"
-                              RowHeight="38"
+                              RowHeight="42"
+                              LoadingRow="GridInvitations_LoadingRow"
                               SelectionChanged="GridInvitations_SelectionChanged">
                         <DataGrid.Columns>
                             <DataGridTemplateColumn Width="38" CanUserResize="False" CanUserSort="False">
@@ -344,6 +345,32 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn x:Name="ColInvPhoto" Header="Foto" Width="50" CanUserResize="False">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Grid Width="34" Height="34" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Ellipse Fill="#DBEAFE"/>
+                                            <TextBlock Text="{Binding Initials}" FontSize="12" FontWeight="Bold" Foreground="#1E40AF"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            <Ellipse Width="34" Height="34">
+                                                <Ellipse.Fill>
+                                                    <ImageBrush ImageSource="{Binding AvatarImage}" Stretch="UniformToFill"/>
+                                                </Ellipse.Fill>
+                                                <Ellipse.Style>
+                                                    <Style TargetType="Ellipse">
+                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding HasAvatar}" Value="True">
+                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Ellipse.Style>
+                                            </Ellipse>
+                                        </Grid>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>

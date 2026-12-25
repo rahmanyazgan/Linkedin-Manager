@@ -226,14 +226,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    suspend fun saveLiveSentInvitations(live: List<InvitationItem>) {
+    suspend fun saveLiveSentInvitations(live: List<InvitationItem>, photoUrls: Map<String, String>) {
         val (added, closed) = db.syncLiveSentInvitations(live)
         reloadInvitations()
         invFilterIndex = 0
         applyInvitationsFilter()
+        if (photoUrls.isNotEmpty()) {
+            var done = 0
+            val total = photoUrls.size
+            for ((k, url) in photoUrls) {
+                avatarCache.downloadAndCache(k, url)
+                done++
+                if (done % 10 == 0 || done == total) {
+                    avatarRefreshTick++
+                    statusMessage = Loc.s("Fotolar indiriliyor ($done/$total)...", "Caching photos ($done/$total)...")
+                }
+            }
+        }
         statusMessage = Loc.s(
-            "${live.size} bekleyen davetiye bulundu ($added yeni, $closed kapatıldı).",
-            "${live.size} pending invitations found ($added new, $closed closed)."
+            "${live.size} bekleyen davetiye bulundu ($added yeni, ${photoUrls.size} foto, $closed kapatıldı).",
+            "${live.size} pending invitations found ($added new, ${photoUrls.size} photos, $closed closed)."
         )
     }
 

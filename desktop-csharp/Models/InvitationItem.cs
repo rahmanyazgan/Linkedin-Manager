@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Windows.Media;
 using LinkedInManager.Services;
 
 namespace LinkedInManager.Models;
@@ -15,6 +16,7 @@ public class InvitationItem : INotifyPropertyChanged
 {
     private InvitationStatus _status;
     private bool _isSelected;
+    private ImageSource? _avatarImage;
 
     public string Key { get; set; } = "";
     public string Direction { get; set; } = ""; // "OUTGOING" or "INCOMING"
@@ -56,6 +58,33 @@ public class InvitationItem : INotifyPropertyChanged
     {
         get => _isSelected;
         set { if (_isSelected != value) { _isSelected = value; OnPropertyChanged(); } }
+    }
+
+    public ImageSource? AvatarImage
+    {
+        get => _avatarImage;
+        set
+        {
+            if (!ReferenceEquals(_avatarImage, value))
+            {
+                _avatarImage = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HasAvatar));
+            }
+        }
+    }
+
+    public bool HasAvatar => _avatarImage != null;
+
+    public string Initials
+    {
+        get
+        {
+            var parts = PersonName.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) return "?";
+            if (parts.Length == 1) return parts[0][..1].ToUpperInvariant();
+            return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[^1][0])}";
+        }
     }
 
     public void RefreshLocalizedLabels()

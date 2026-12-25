@@ -76,10 +76,15 @@ object LinkedInJs {
                         .find(Boolean) : '';
                     const name = nameFromLink || lines.find(l => normTxt(l) !== btnTxt && !/^(withdraw|geri\s*cek|geri\s*al)${'$'}/.test(normTxt(l))) || slug;
                     const sent = lines.find(l => /sent|ago|gonderil|once|bugun|dun|today|yesterday/.test(normTxt(l)) && l !== name) || '';
+                    const img = Array.from(card.querySelectorAll('img')).find(i => {
+                        const s = i.src || '';
+                        return s.includes('media.licdn.com/dms/image') && !s.includes('company-logo') && !s.includes('background');
+                    });
+                    const photo = img ? img.src : '';
                     const key = slug || ('name:' + normTxt(name));
                     if (!key || seenKeys.has(key)) continue;
                     seenKeys.add(key);
-                    list.push({ slug, name, sent, el: card, btn });
+                    list.push({ slug, name, sent, photo, el: card, btn });
                 }
             }
             return list;
@@ -103,7 +108,7 @@ object LinkedInJs {
     })();"""
 
     const val SCRAPE_SENT = "(() => {" + SENT_PAGE_HELPERS + """
-        return JSON.stringify(getCards().map(c => ({ slug: c.slug, name: c.name, sent: c.sent })));
+        return JSON.stringify(getCards().map(c => ({ slug: c.slug, name: c.name, sent: c.sent, photo: c.photo })));
     })();"""
 
     const val LOAD_MORE_SENT = "(() => {" + SENT_PAGE_HELPERS + """

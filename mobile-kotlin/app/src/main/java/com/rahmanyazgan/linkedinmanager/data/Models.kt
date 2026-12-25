@@ -119,6 +119,13 @@ data class InvitationItem(
     val isOutgoing: Boolean get() = direction.equals("OUTGOING", ignoreCase = true)
     val isPendingSent: Boolean get() = isOutgoing && !isConnected && status == InvitationStatus.PENDING
 
+    val initials: String get() {
+        val parts = personName.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return "?"
+        if (parts.size == 1) return parts[0].first().uppercaseChar().toString()
+        return "${parts.first().first().uppercaseChar()}${parts.last().first().uppercaseChar()}"
+    }
+
     fun directionLabel(): String = if (isOutgoing) Loc.s("Gönderilen", "Sent") else Loc.s("Alınan", "Received")
 
     fun statusLabel(): String = when {
