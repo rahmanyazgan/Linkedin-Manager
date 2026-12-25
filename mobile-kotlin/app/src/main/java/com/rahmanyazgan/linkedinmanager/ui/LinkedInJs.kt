@@ -33,6 +33,29 @@ object LinkedInJs {
         })();
     """
 
+    const val HAS_PENDING_BUTTON = """
+        (() => {
+            const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u0131/g, 'i').toLowerCase().trim();
+            const roots = [document];
+            for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) roots.push(f.contentDocument); } catch (e) {} }
+            for (const r of roots) {
+                const scope = r.querySelector('main') || r.body || r;
+                const els = Array.from(scope.querySelectorAll('button, a, [role="button"]'));
+                const found = els.some(b => {
+                    if (b.closest('.artdeco-modal, [role="dialog"], [role="alertdialog"], dialog')) return false;
+                    const rect = b.getBoundingClientRect();
+                    if (rect.width < 16 || rect.height < 16) return false;
+                    const aria = norm(b.getAttribute('aria-label'));
+                    const txt = norm(b.innerText || b.textContent);
+                    return (txt.length > 0 && txt.length <= 50 && /\bbeklemede\b|\bpending\b/.test(txt)) ||
+                           (/bekleyen|beklemede|pending/.test(aria) && !/iptal|cancel/.test(aria));
+                });
+                if (found) return 'pending';
+            }
+            return 'not_pending';
+        })();
+    """
+
     // Traverses main document, same-origin iframes (e.g. LinkedIn interop-iframe), and open shadow roots.
     private const val SENT_PAGE_HELPERS = """
         const normTxt = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u0131/g, 'i').toLowerCase().trim();

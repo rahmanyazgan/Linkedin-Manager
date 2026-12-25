@@ -145,6 +145,7 @@ private fun TabletRootScreen(vm: MainViewModel) {
     var invSyncJob by remember { mutableStateOf<Job?>(null) }
     var withdrawJob by remember { mutableStateOf<Job?>(null) }
     var pendingWithdrawTargets by remember { mutableStateOf<List<InvitationItem>?>(null) }
+    var withdrawWarningMsg by remember { mutableStateOf<String?>(null) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
     var exportFullBackup by remember { mutableStateOf(false) }
@@ -266,7 +267,7 @@ private fun TabletRootScreen(vm: MainViewModel) {
         return found.values.toList() to photos
     }
 
-    suspend fun withdrawSingleInWebView(wv: WebView, inv: InvitationItem): Boolean {
+    suspend fun withdrawSingleInWebView(wv: WebView, inv: InvitationItem): Pair<Boolean, String> {
         vm.activePreviewItem = null
         vm.activeInvitation = inv
         val slug = CsvParser.normalizeProfileSlug(inv.profileUrl)
@@ -278,7 +279,8 @@ private fun TabletRootScreen(vm: MainViewModel) {
             }
             if (evalJsSuspend(wv, LinkedInJs.CLICK_PENDING) != "clicked") {
                 delay(1000)
-                if (evalJsSuspend(wv, LinkedInJs.CLICK_PENDING) != "clicked") return false
+                if (evalJsSuspend(wv, LinkedInJs.CLICK_PENDING) != "clicked")
+                    return false to Loc.s("'Beklemede / Pending' butonu bulunamadı.", "'Pending' button not found.")
             }
         } else {
             ensureSentPage(wv)
@@ -291,7 +293,7 @@ private fun TabletRootScreen(vm: MainViewModel) {
                 evalJsSuspend(wv, LinkedInJs.LOAD_MORE_SENT)
                 delay(1500)
             }
-            if (!clicked) return false
+            if (!clicked) return false to Loc.s("Gönderilenler sayfasında bulunamadı.", "Not found on Sent page.")
         }
         delay(900)
         var modalRes = evalJsSuspend(wv, LinkedInJs.CONFIRM_WITHDRAW_MODAL)
@@ -299,9 +301,23 @@ private fun TabletRootScreen(vm: MainViewModel) {
             delay(800)
             modalRes = evalJsSuspend(wv, LinkedInJs.CONFIRM_WITHDRAW_MODAL)
         }
-        if (modalRes != "confirmed") return false
+        if (modalRes != "confirmed")
+            return false to Loc.s("Onay penceresinde 'Geri al' bulunamadı.", "'Withdraw' confirm button not found.")
+
+        // Wait for LinkedIn's withdraw POST to settle, then reload profile to verify server actually applied it.
+        delay(1500)
+        if (inv.profileUrl.isNotBlank()) {
+            wv.loadUrl(inv.profileUrl)
+            delay(2000)
+            if (evalJsSuspend(wv, LinkedInJs.HAS_PENDING_BUTTON) == "pending") {
+                return false to Loc.s(
+                    "LinkedIn sunucusu iptali uygulamadı (sayfa yenilenince hâlâ 'Beklemede' — hız/günlük sınırına takılmış olabilirsiniz).",
+                    "LinkedIn did not apply withdrawal on server (still 'Pending' after reload — rate limit likely hit)."
+                )
+            }
+        }
         vm.markInvitationWithdrawn(inv.key)
-        return true
+        return true to ""
     }
 
     Column(
@@ -1014,13 +1030,20 @@ private fun TabletRootScreen(vm: MainViewModel) {
                     vm.isWithdrawQueueRunning = true
                     withdrawJob = scope.launch {
                         var okCount = 0
+                        var failCount = 0
+                        var lastErr = ""
                         try {
                             for ((idx, inv) in list.withIndex()) {
                                 vm.statusMessage = Loc.s(
                                     "İptal ediliyor (${idx + 1}/${list.size}): ${inv.personName}...",
                                     "Withdrawing (${idx + 1}/${list.size}): ${inv.personName}..."
                                 )
-                                if (withdrawSingleInWebView(wv, inv)) okCount++
+                                val (ok, err) = withdrawSingleInWebView(wv, inv)
+                                if (ok) okCount++ else {
+                                    failCount++
+                                    lastErr = "${inv.personName}: $err"
+                                    if ("sunucusu" in err || "rate limit" in err) break
+                                }
                                 if (idx + 1 < list.size) {
                                     delay(Random.nextLong(minS * 1000L, (maxS + 1) * 1000L))
                                 }
@@ -1029,6 +1052,12 @@ private fun TabletRootScreen(vm: MainViewModel) {
                                 "Davetiye iptali bitti: $okCount/${list.size} geri alındı.",
                                 "Withdraw finished: $okCount/${list.size} withdrawn."
                             )
+                            if (failCount > 0) {
+                                withdrawWarningMsg = Loc.s(
+                                    "$okCount davetiye geri alındı, $failCount başarısız.\n$lastErr",
+                                    "$okCount withdrawn, $failCount failed.\n$lastErr"
+                                )
+                            }
                         } catch (_: CancellationException) {
                         } finally {
                             vm.isWithdrawQueueRunning = false
@@ -1038,6 +1067,17 @@ private fun TabletRootScreen(vm: MainViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { pendingWithdrawTargets = null }) { Text(Loc.s("İptal", "Cancel")) }
+            }
+        )
+    }
+
+    withdrawWarningMsg?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { withdrawWarningMsg = null },
+            title = { Text(Loc.s("Davetiye İptali Doğrulanamadı", "Withdrawal Not Verified")) },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { withdrawWarningMsg = null }) { Text(Loc.s("Tamam", "OK")) }
             }
         )
     }

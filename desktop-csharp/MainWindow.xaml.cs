@@ -85,6 +85,27 @@ public partial class MainWindow : Window
         return 'not_found';
     })();";
 
+    private const string HasPendingButtonJs = @"(() => {
+        const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u0131/g, 'i').toLowerCase().trim();
+        const roots = [document];
+        for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) roots.push(f.contentDocument); } catch (e) {} }
+        for (const r of roots) {
+            const scope = r.querySelector('main') || r.body || r;
+            const els = Array.from(scope.querySelectorAll('button, a, [role=""button""]'));
+            const found = els.some(b => {
+                if (b.closest('.artdeco-modal, [role=""dialog""], [role=""alertdialog""], dialog')) return false;
+                const rect = b.getBoundingClientRect();
+                if (rect.width < 16 || rect.height < 16) return false;
+                const aria = norm(b.getAttribute('aria-label'));
+                const txt = norm(b.innerText || b.textContent);
+                return (txt.length > 0 && txt.length <= 50 && /\bbeklemede\b|\bpending\b/.test(txt)) ||
+                       (/bekleyen|beklemede|pending/.test(aria) && !/iptal|cancel/.test(aria));
+            });
+            if (found) return 'pending';
+        }
+        return 'not_pending';
+    })();";
+
     private const string SentPageUrl = "https://www.linkedin.com/mynetwork/invitation-manager/sent/";
 
     // Traverses main document, same-origin iframes (e.g. LinkedIn interop-iframe), and open shadow roots.
@@ -1805,6 +1826,18 @@ public partial class MainWindow : Window
             if (modalRes != "confirmed")
                 return (false, Loc.S("Onay penceresinde 'Geri al / Withdraw' butonu bulunamadı.", "'Withdraw' confirm button not found in modal."));
 
+            // Wait for LinkedIn's withdraw POST to settle, then reload profile to verify server actually applied it.
+            await Task.Delay(1500, token);
+            if (!string.IsNullOrWhiteSpace(inv.ProfileUrl))
+            {
+                await NavigateAndWaitAsync(inv.ProfileUrl, token);
+                await Task.Delay(1800, token);
+                if (await ExecJsAsync(HasPendingButtonJs) == "pending")
+                    return (false, Loc.S(
+                        "LinkedIn sunucusu iptali uygulamadı (sayfa yenilenince hâlâ 'Beklemede' görünüyor — LinkedIn hız/günlük sınırına takılmış olabilirsiniz).",
+                        "LinkedIn did not apply the withdrawal on the server (still 'Pending' after reload — you may have hit LinkedIn's rate limit)."));
+            }
+
             inv.Status = InvitationStatus.Withdrawn;
             if (_db != null) await _db.UpdateInvitationStatusAsync([inv.Key], InvitationStatus.Withdrawn, token);
             UpdateInvitationsTabLabel();
@@ -1861,7 +1894,13 @@ public partial class MainWindow : Window
                 BtnWithdrawQueue.Content = Loc.F("İptali Durdur ({0}/{1})", "Stop Withdraw ({0}/{1})", i + 1, checkedInvs.Count);
                 var (ok, msg) = await WithdrawInvitationInWebViewAsync(inv, token);
                 if (ok) { okCount++; inv.IsSelected = false; }
-                else { failCount++; lastErr = $"{inv.PersonName}: {msg}"; }
+                else
+                {
+                    failCount++;
+                    lastErr = $"{inv.PersonName}: {msg}";
+                    if (msg.Contains("sunucusu", StringComparison.OrdinalIgnoreCase) || msg.Contains("rate limit", StringComparison.OrdinalIgnoreCase))
+                        break; // Stop immediately when LinkedIn stops applying withdrawals
+                }
                 ApplyInvitationsFilter();
                 if (i + 1 < checkedInvs.Count && !token.IsCancellationRequested)
                     await Task.Delay(Random.Shared.Next(delayMin * 1000, delayMax * 1000 + 1), token);
