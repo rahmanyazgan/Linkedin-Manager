@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Original 3-node connected network hub (no third-party brand logos) -->
+    <path
+        android:strokeColor="#F8FAFC"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M54,34 L34,70 M54,34 L74,70 M34,70 L74,70" />
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M54,23a11,11 0 1,0 0,22a11,11 0 1,0 0,-22z" />
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M54,29a5,5 0 1,0 0,10a5,5 0 1,0 0,-10z" />
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M34,60a10,10 0 1,0 0,20a10,10 0 1,0 0,-20z" />
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M74,60a10,10 0 1,0 0,20a10,10 0 1,0 0,-20z" />
+</vector>

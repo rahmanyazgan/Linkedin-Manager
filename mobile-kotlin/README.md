@@ -1,0 +1,14 @@
+# LinkedIn Manager — Android Tablet (Kotlin + Jetpack Compose)
+
+Android tabletler (`smallestScreenWidthDp >= 600`, yatay geniş ekran) için geliştirilmiş 3 panelli **Kotlin + Jetpack Compose + SQLite + WebView** uygulaması.
+
+- **Paket / Application ID:** `com.rahmanyazgan.linkedinmanager`
+- **Dil Desteği:** Türkçe / İngilizce (`TR` / `EN`) anlık geçiş
+- **3 Panelli Tablet Arayüzü:** Sol filtre paneli + orta sanallaştırılmış liste (`LazyColumn`) + sağ yerleşik LinkedIn `WebView` önizleme
+
+## Release APK Derleme
+
+```powershell
+.\apk_yap.ps1
+```
+veya `apk_yap.bat` dosyasına çift tıklayın. Çıktı doğrudan `mobile-kotlin\com.rahmanyazgan.linkedinmanager.apk` olarak üretilir.

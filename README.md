@@ -34,16 +34,25 @@ On binlerce LinkedIn bağlantınızı yerel **SQLite** veritabanı üzerinde hı
 
 ## Kurulum ve Çalıştırma / Build & Run
 
-### Gereksinimler / Requirements
-- Windows 10 / 11
-- [.NET 10 SDK](https://dotnet.microsoft.com/) (Windows Desktop Runtime)
-- Microsoft Edge WebView2 Runtime (built into Windows 11)
+### 1. Masaüstü — Windows (.NET 10 WPF) — `LinkedInManager/`
+- Windows 10 / 11, [.NET 10 SDK](https://dotnet.microsoft.com/), Microsoft Edge WebView2 Runtime
 
 ```powershell
 git clone https://github.com/rahmanyazgan/linkedin-manager.git
 cd linkedin-manager
 dotnet build .\LinkedInManager\LinkedInManager.csproj -c Release
 .\LinkedInManager\bin\Release\net10.0-windows\LinkedInManager.exe
+```
+
+### 2. Android Tablet (Kotlin + Jetpack Compose) — `mobile-kotlin/`
+- Yalnızca **geniş ekranlı tabletler** (`smallestScreenWidthDp >= 600`, yatay `sensorLandscape`) için 3 panelli (Filtreler + Sanallaştırılmış Liste + Canlı WebView) arayüz.
+- Paket / Application ID: `com.rahmanyazgan.linkedinmanager`
+- TR / EN dil desteği, yerel WAL SQLite (`connections.db`), SAF ile `Connections.csv` ve etkileşim CSV içe/dışa aktarma, tekli ve kontrollü kuyruk kaldırma, özgün 3 düğümlü ağ ikonu.
+
+```powershell
+cd mobile-kotlin
+.\apk_yap.ps1
+# Çıktı: mobile-kotlin\com.rahmanyazgan.linkedinmanager.apk
 ```
 
 ### İlk Kullanım / Getting Started
