@@ -12,4 +12,4 @@ Android tabletler (`smallestScreenWidthDp >= 600`, yatay geniş ekran) için gel
 ```powershell
 .\build_apk.ps1
 ```
-veya `build_apk.bat` dosyasına çift tıklayın. Çıktı doğrudan `mobile-kotlin\com.rahmanyazgan.linkedinmanager.apk` olarak üretilir.
+veya `build_apk.bat` dosyasına çift tıklayın. Çıktı doğrudan `release\com.rahmanyazgan.linkedinmanager.apk` olarak üretilir.

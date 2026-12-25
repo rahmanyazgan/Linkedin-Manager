@@ -13,7 +13,9 @@ try {
     }
 
     $srcApk = Join-Path $PSScriptRoot "app\build\outputs\apk\release\app-release.apk"
-    $dstApk = Join-Path $PSScriptRoot "com.rahmanyazgan.linkedinmanager.apk"
+    $releaseDir = Join-Path (Split-Path $PSScriptRoot -Parent) "release"
+    New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
+    $dstApk = Join-Path $releaseDir "com.rahmanyazgan.linkedinmanager.apk"
 
     if (-not (Test-Path $srcApk)) {
         throw "Expected APK not found: $srcApk"

@@ -28,7 +28,7 @@ try {
         throw "ISCC failed with exit code $LASTEXITCODE"
     }
 
-    $setupExe = Join-Path $PSScriptRoot "dist\LinkedInManager-Setup-1.0.0.exe"
+    $setupExe = Join-Path (Split-Path $PSScriptRoot -Parent) "release\LinkedInManager-Setup-1.0.0.exe"
     $sizeMb = [Math]::Round((Get-Item $setupExe).Length / 1MB, 2)
     Write-Host "Setup installer ready: $setupExe ($sizeMb MB)" -ForegroundColor Green
 }

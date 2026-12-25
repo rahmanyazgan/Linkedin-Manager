@@ -5,9 +5,9 @@ try {
     Write-Host "Publishing standalone single-file LinkedInManager.exe (win-x64)..." -ForegroundColor Cyan
 
     $publishDir = Join-Path $PSScriptRoot "publish"
-    $distDir = Join-Path $PSScriptRoot "dist"
+    $releaseDir = Join-Path (Split-Path $PSScriptRoot -Parent) "release"
     if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
-    New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
 
     & dotnet publish "LinkedInManager.csproj" `
         -c Release `
@@ -24,12 +24,13 @@ try {
     }
 
     $srcExe = Join-Path $publishDir "LinkedInManager.exe"
-    $dstExe = Join-Path $distDir "LinkedInManager.exe"
+    $dstExe = Join-Path $releaseDir "LinkedInManager.exe"
     if (-not (Test-Path $srcExe)) {
         throw "Expected EXE not found: $srcExe"
     }
 
     Copy-Item -Path $srcExe -Destination $dstExe -Force
+    Remove-Item -Recurse -Force $publishDir
     $sizeMb = [Math]::Round((Get-Item $dstExe).Length / 1MB, 2)
     Write-Host "Standalone EXE ready: $dstExe ($sizeMb MB)" -ForegroundColor Green
 }

@@ -46,10 +46,10 @@ cd linkedin-manager\desktop-csharp
 # Geliştirme / hızlı derleme
 dotnet build .\LinkedInManager.csproj -c Release
 
-# Bağımsız tek dosya EXE üretme -> desktop-csharp\dist\LinkedInManager.exe
+# Bağımsız tek dosya EXE üretme -> release\LinkedInManager.exe
 .\build_exe.ps1
 
-# Windows Setup kurulum paketi üretme (Inno Setup 6 gerektirir) -> desktop-csharp\dist\LinkedInManager-Setup-1.0.0.exe
+# Windows Setup kurulum paketi üretme (Inno Setup 6 gerektirir) -> release\LinkedInManager-Setup-1.0.0.exe
 .\build_setup.ps1
 ```
 
@@ -61,7 +61,7 @@ dotnet build .\LinkedInManager.csproj -c Release
 ```powershell
 cd mobile-kotlin
 .\build_apk.ps1
-# Çıktı: mobile-kotlin\com.rahmanyazgan.linkedinmanager.apk
+# Çıktı: release\com.rahmanyazgan.linkedinmanager.apk
 ```
 
 ### İlk Kullanım / Getting Started
