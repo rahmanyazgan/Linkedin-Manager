@@ -167,6 +167,21 @@ private fun TabletRootScreen(vm: MainViewModel) {
         ActivityResultContracts.CreateDocument("text/csv")
     ) { uri -> if (uri != null) vm.exportCsv(uri, exportFullBackup) }
 
+    fun triggerInvitationPhotoExtract(wv: WebView?, inv: InvitationItem?) {
+        if (wv == null || inv == null) return
+        val expectedSlug = CsvParser.normalizeProfileSlug(inv.profileUrl)
+        val currentSlug = CsvParser.normalizeProfileSlug(wv.url ?: "")
+        if (expectedSlug.isNotEmpty() && currentSlug.isNotEmpty() && !expectedSlug.equals(currentSlug, ignoreCase = true)) return
+        wv.evaluateJavascript(LinkedInJs.EXTRACT_PROFILE) { raw ->
+            val unescaped = unquoteJsString(raw)
+            if (unescaped.isNullOrBlank()) return@evaluateJavascript
+            runCatching {
+                val photoUrl = JSONObject(unescaped).optString("photo", "")
+                if (photoUrl.isNotBlank()) vm.cacheInvitationPhoto(inv.key, photoUrl)
+            }
+        }
+    }
+
     fun triggerProfileExtract(wv: WebView?, item: ConnectionItem?) {
         if (wv == null || item == null) return
         wv.evaluateJavascript(LinkedInJs.EXTRACT_PROFILE) { raw ->
@@ -869,7 +884,8 @@ private fun TabletRootScreen(vm: MainViewModel) {
                                 webViewRef?.loadUrl("https://www.linkedin.com/feed/")
                             }
                             CompactBtn(Loc.s("Fotoyu Çek", "Fetch"), Color(0xFF057642)) {
-                                triggerProfileExtract(webViewRef, vm.activePreviewItem)
+                                if (vm.showingInvitationsTab) triggerInvitationPhotoExtract(webViewRef, vm.activeInvitation)
+                                else triggerProfileExtract(webViewRef, vm.activePreviewItem)
                             }
                             CompactBtn(
                                 text = if (vm.showingInvitationsTab) Loc.s("Davetiyeyi Geri Al", "Withdraw")
@@ -915,10 +931,14 @@ private fun TabletRootScreen(vm: MainViewModel) {
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
-                                        if (url != null && url.contains("linkedin.com/in/", ignoreCase = true) && !vm.isQueueRunning) {
+                                        if (url != null && url.contains("linkedin.com/in/", ignoreCase = true) &&
+                                            !vm.isQueueRunning && !vm.isInvSyncRunning && !vm.isWithdrawQueueRunning) {
                                             val current = vm.activePreviewItem
+                                            val currentInv = vm.activeInvitation
                                             if (current != null) {
                                                 view?.postDelayed({ triggerProfileExtract(view, current) }, 1300)
+                                            } else if (currentInv != null) {
+                                                view?.postDelayed({ triggerInvitationPhotoExtract(view, currentInv) }, 1300)
                                             }
                                         }
                                     }

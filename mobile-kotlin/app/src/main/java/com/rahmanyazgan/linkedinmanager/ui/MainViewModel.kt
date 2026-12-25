@@ -249,6 +249,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun cacheInvitationPhoto(key: String, photoUrl: String) {
+        if (photoUrl.isBlank()) return
+        viewModelScope.launch {
+            if (avatarCache.downloadAndCache(key, photoUrl) != null) avatarRefreshTick++
+        }
+    }
+
     suspend fun markInvitationWithdrawn(key: String) {
         db.updateInvitationStatus(listOf(key), InvitationStatus.WITHDRAWN)
         allInvitations = allInvitations.map { if (it.key == key) it.copy(status = InvitationStatus.WITHDRAWN) else it }

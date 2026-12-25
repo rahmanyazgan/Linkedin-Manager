@@ -845,20 +845,56 @@ public partial class MainWindow : Window
     private async void LinkedInWebView_NavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
         _navTcs?.TrySetResult(e.IsSuccess);
-        if (!e.IsSuccess || _activePreviewItem == null || _closingCts.IsCancellationRequested) return;
-        if (_lazyScanCts != null || _removeQueueCts != null) return;
+        if (!e.IsSuccess || _closingCts.IsCancellationRequested) return;
+        if (_lazyScanCts != null || _removeQueueCts != null || _invSyncCts != null || _withdrawQueueCts != null) return;
 
         string currentUrl = LinkedInWebView.Source?.ToString() ?? "";
         if (!currentUrl.Contains("linkedin.com/in/", StringComparison.OrdinalIgnoreCase)) return;
 
-        var target = _activePreviewItem;
+        if (_activePreviewItem != null)
+        {
+            var target = _activePreviewItem;
+            try
+            {
+                await Task.Delay(1200, _closingCts.Token);
+                if (_closingCts.IsCancellationRequested || !ReferenceEquals(target, _activePreviewItem)) return;
+                await ExtractMetadataForItemAsync(target);
+            }
+            catch (OperationCanceledException) { }
+        }
+        else if (_activeInvitation != null)
+        {
+            var targetInv = _activeInvitation;
+            try
+            {
+                await Task.Delay(1200, _closingCts.Token);
+                if (_closingCts.IsCancellationRequested || !ReferenceEquals(targetInv, _activeInvitation)) return;
+                await ExtractPhotoForInvitationAsync(targetInv);
+            }
+            catch (OperationCanceledException) { }
+        }
+    }
+
+    private async Task ExtractPhotoForInvitationAsync(InvitationItem inv)
+    {
+        if (!_webReady || LinkedInWebView.CoreWebView2 == null || _closingCts.IsCancellationRequested) return;
+        string expectedSlug = CsvService.NormalizeProfileSlug(inv.ProfileUrl);
+        string currentSlug = CsvService.NormalizeProfileSlug(LinkedInWebView.Source?.ToString());
+        if (expectedSlug.Length > 0 && currentSlug.Length > 0 && !expectedSlug.Equals(currentSlug, StringComparison.OrdinalIgnoreCase))
+            return;
         try
         {
-            await Task.Delay(1200, _closingCts.Token);
-            if (_closingCts.IsCancellationRequested || !ReferenceEquals(target, _activePreviewItem)) return;
-            await ExtractMetadataForItemAsync(target);
+            string raw = await LinkedInWebView.CoreWebView2.ExecuteScriptAsync(ExtractProfileJs);
+            string? unescaped = JsonSerializer.Deserialize<string>(raw);
+            if (string.IsNullOrWhiteSpace(unescaped)) return;
+            using var doc = JsonDocument.Parse(unescaped);
+            string photoUrl = doc.RootElement.TryGetProperty("photo", out var p) ? p.GetString() ?? "" : "";
+            if (string.IsNullOrWhiteSpace(photoUrl)) return;
+            var img = await AvatarCacheService.DownloadAndCacheAsync(_cacheDir, inv.Key, photoUrl, _closingCts.Token);
+            if (img != null && !_closingCts.IsCancellationRequested) inv.AvatarImage = img;
         }
         catch (OperationCanceledException) { }
+        catch (Exception ex) { LogError("Davetiye fotosu okunamadı", ex, updateStatus: false); }
     }
 
     private async Task ExtractMetadataForItemAsync(ConnectionItem item)
@@ -2439,7 +2475,9 @@ public partial class MainWindow : Window
 
     private async void BtnExtractNow_Click(object sender, RoutedEventArgs e)
     {
-        if (_activePreviewItem != null)
+        if (_showingInvitationsTab && _activeInvitation != null)
+            await ExtractPhotoForInvitationAsync(_activeInvitation);
+        else if (_activePreviewItem != null)
             await ExtractMetadataForItemAsync(_activePreviewItem);
     }
 
