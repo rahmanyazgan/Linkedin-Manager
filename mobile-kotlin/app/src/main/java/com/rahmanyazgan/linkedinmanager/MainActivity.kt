@@ -184,6 +184,9 @@ private fun TabletRootScreen(vm: MainViewModel) {
 
     fun triggerProfileExtract(wv: WebView?, item: ConnectionItem?) {
         if (wv == null || item == null) return
+        val expectedSlug = CsvParser.normalizeProfileSlug(item.url)
+        val currentSlug = CsvParser.normalizeProfileSlug(wv.url ?: "")
+        if (expectedSlug.isNotEmpty() && currentSlug.isNotEmpty() && !expectedSlug.equals(currentSlug, ignoreCase = true)) return
         wv.evaluateJavascript(LinkedInJs.EXTRACT_PROFILE) { raw ->
             val unescaped = unquoteJsString(raw)
             if (unescaped.isNullOrBlank()) return@evaluateJavascript
