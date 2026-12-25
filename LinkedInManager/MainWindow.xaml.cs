@@ -283,10 +283,13 @@ public partial class MainWindow : Window
         TxtAppTitle.Text = Title;
         BtnToggleLang.Content = Loc.IsEn ? "TR" : "EN";
 
-        if (_db != null)
-            TxtDbInfo.Text = Loc.F("SQLite Veritabanı: {0}", "SQLite Database: {0}", _db.DbPath);
-        else
-            TxtDbInfo.Text = Loc.S("Veritabanı yükleniyor...", "Loading database...");
+        MenuFile.Header = Loc.S("Dosya", "File");
+        MenuImportCsv.Header = Loc.S("CSV İçe Aktar...", "Import CSV...");
+        MenuExportCsv.Header = Loc.S("CSV Dışa Aktar...", "Export CSV...");
+        MenuBackupDb.Header = Loc.S("DB Yedekle...", "Backup DB...");
+        MenuExit.Header = Loc.S("Çıkış", "Exit");
+        MenuHelp.Header = Loc.S("Yardım", "Help");
+        MenuAbout.Header = Loc.S("Hakkında", "About");
 
         BtnImportCsv.Content = Loc.S("CSV İçe Aktar", "Import CSV");
         BtnLazyLoadPhotos.Content = _lazyScanCts != null
@@ -402,14 +405,19 @@ public partial class MainWindow : Window
     {
         Loc.Toggle();
         ApplyLocalization();
-        TxtStatusBar.Text = Loc.S("Dil Türkçe olarak ayarlandı.", "Language switched to English.");
+    }
+
+    private void MenuExit_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void MenuAbout_Click(object sender, RoutedEventArgs e)
+    {
+        var about = new AboutWindow { Owner = this };
+        about.ShowDialog();
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         var ct = _closingCts.Token;
-        TxtDbInfo.Text = "Veritabanı yükleniyor...";
-        TxtStatusBar.Text = "Veritabanı yükleniyor...";
 
         try
         {
@@ -437,7 +445,6 @@ public partial class MainWindow : Window
                 string defaultCsv = Path.Combine(_dataDir, "Connections.csv");
                 if (File.Exists(defaultCsv))
                 {
-                    TxtStatusBar.Text = "Connections.csv SQLite veritabanına aktarılıyor...";
                     var (added, _) = await _db.ImportFromCsvAsync(defaultCsv, ct);
                     startupMsg = $"Connections.csv SQLite veritabanına aktarıldı ({added:N0} kayıt).";
                 }
@@ -451,13 +458,11 @@ public partial class MainWindow : Window
             string? interactionFolder = await Task.Run(() => FindInteractionCsvFolder(_dataDir), ct);
             if (interactionFolder != null)
             {
-                TxtStatusBar.Text = "Etkileşim CSV verileri SQLite veritabanına aktarılıyor...";
                 var (matched, msgs, endorsements, invites) = await _db.ImportInteractionsFromFolderAsync(interactionFolder, ct);
                 await LoadFromDatabaseAsync(ct, resetFilters: true);
                 startupMsg = $"Etkileşim verileri aktarıldı: {matched:N0} kişi eşleşti ({msgs:N0} mesaj, {endorsements:N0} onay, {invites:N0} davet).";
             }
 
-            TxtStatusBar.Text = startupMsg ?? $"Hazır ({_allItems.Count:N0} bağlantı yüklendi).";
 
             _ = Dispatcher.InvokeAsync(() =>
             {
@@ -537,8 +542,6 @@ public partial class MainWindow : Window
         }
         catch { }
 
-        if (updateStatus && !_closingCts.IsCancellationRequested)
-            TxtStatusBar.Text = $"{context}: {ex.Message}";
     }
 
     private async Task LoadFromDatabaseAsync(CancellationToken ct, bool resetFilters = false)
@@ -630,7 +633,6 @@ public partial class MainWindow : Window
         CmbLocation.ItemsSource = locations;
         CmbLocation.SelectedItem = prevLocation != null && locations.Contains(prevLocation) ? prevLocation : allLocationsLabel;
 
-        TxtDbInfo.Text = Loc.F("SQLite Veritabanı: {0}", "SQLite Database: {0}", _db.DbPath);
         ApplyFilterResultToUi(initialResult);
         _isInitializing = false;
     }
@@ -706,7 +708,6 @@ public partial class MainWindow : Window
                 if (_db != null) await _db.UpdateItemsAsync(new[] { item }, _closingCts.Token);
                 if (locationChanged) await RefreshLocationComboAsync(_closingCts.Token);
                 await ApplyFiltersAndStatsAsync();
-                TxtStatusBar.Text = $"Bağlantı zaten kaldırılmış tespit edildi → Kaldırılanlar'a taşındı: {item.FullName}";
             }
             else if (changed && _db != null)
             {
@@ -720,8 +721,6 @@ public partial class MainWindow : Window
                 if (img != null && !_closingCts.IsCancellationRequested)
                 {
                     item.AvatarImage = img;
-                    if (!notConnected)
-                        TxtStatusBar.Text = $"Güncellendi: {item.FullName}" + (string.IsNullOrWhiteSpace(location) ? "" : $" ({location})");
                 }
             }
         }
@@ -850,7 +849,6 @@ public partial class MainWindow : Window
         if (_isUndoing) return;
         if (_undoStack.Count == 0)
         {
-            TxtStatusBar.Text = "Geri alınacak işlem yok.";
             return;
         }
 
@@ -870,11 +868,9 @@ public partial class MainWindow : Window
                 affected.Add(snap.Item);
             }
 
-            TxtStatusBar.Text = $"Geri alınıyor ({affected.Count:N0} kişi)...";
             if (_db != null) await _db.UpdateItemsAsync(affected, _closingCts.Token);
             if (entry.AffectsGroups) await RefreshGroupComboAsync(_closingCts.Token);
             await ApplyFiltersAndStatsAsync();
-            TxtStatusBar.Text = $"Geri alındı: {entry.Description} ({affected.Count:N0} kişi).";
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -1192,7 +1188,6 @@ public partial class MainWindow : Window
         _isInitializing = false;
         ClearCheckedItems();
         _ = ApplyFiltersAndStatsAsync();
-        TxtStatusBar.Text = Loc.S("Aktif bağlantılar filtrelendi.", "Filtered active connections.");
     }
 
     private void StatRemoved_Click(object sender, MouseButtonEventArgs e)
@@ -1201,7 +1196,6 @@ public partial class MainWindow : Window
         _showingRemovedTab = true;
         ClearCheckedItems();
         _ = ApplyFiltersAndStatsAsync();
-        TxtStatusBar.Text = Loc.S("Kaldırılan kişiler listeleniyor.", "Showing removed connections.");
     }
 
     private void StatKeep_Click(object sender, MouseButtonEventArgs e)
@@ -1231,7 +1225,6 @@ public partial class MainWindow : Window
         ClearCheckedItems();
         _ = ApplyFiltersAndStatsAsync();
         string label = CmbStatus.SelectedItem as string ?? "";
-        TxtStatusBar.Text = Loc.F("'{0}' durumundaki kişiler filtrelendi.", "Filtered connections with status '{0}'.", label);
     }
 
     private void ChkSelectAll_Click(object sender, RoutedEventArgs e)
@@ -1281,7 +1274,6 @@ public partial class MainWindow : Window
         var selected = GetSelectedItems();
         if (selected.Count == 0)
         {
-            TxtStatusBar.Text = "Önce listeden bir veya daha fazla kişi seçin.";
             return;
         }
 
@@ -1296,10 +1288,8 @@ public partial class MainWindow : Window
                 item.IsSelected = false;
             }
 
-            TxtStatusBar.Text = $"{selected.Count:N0} kişi kaydediliyor...";
             if (_db != null) await _db.UpdateItemsAsync(selected, _closingCts.Token);
             await ApplyFiltersAndStatsAsync();
-            TxtStatusBar.Text = $"{selected.Count:N0} kişi '{label}' olarak güncellendi (SQLite kaydedildi).";
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -1318,7 +1308,6 @@ public partial class MainWindow : Window
         var selected = GetSelectedItems().Where(x => x.Status == ConnectionStatus.Removed).ToList();
         if (selected.Count == 0)
         {
-            TxtStatusBar.Text = "Aktife geri almak için kaldırılanlardan kişi seçin.";
             return;
         }
 
@@ -1333,10 +1322,8 @@ public partial class MainWindow : Window
                 item.IsSelected = false;
             }
 
-            TxtStatusBar.Text = $"{selected.Count:N0} kişi aktife geri alınıyor...";
             if (_db != null) await _db.UpdateItemsAsync(selected, _closingCts.Token);
             await ApplyFiltersAndStatsAsync();
-            TxtStatusBar.Text = $"{selected.Count:N0} kişi Aktif Bağlantılar'a geri alındı.";
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -1350,7 +1337,6 @@ public partial class MainWindow : Window
         var selected = GetSelectedItems();
         if (selected.Count == 0)
         {
-            TxtStatusBar.Text = "Kalıcı silmek için listeden kişi seçin.";
             return;
         }
 
@@ -1363,7 +1349,6 @@ public partial class MainWindow : Window
 
         try
         {
-            TxtStatusBar.Text = $"{selected.Count:N0} kişi veritabanından siliniyor...";
             if (_db != null) await _db.DeleteItemsAsync(selected, _closingCts.Token);
 
             var deletedSet = selected.ToHashSet();
@@ -1383,7 +1368,6 @@ public partial class MainWindow : Window
             await RefreshGroupComboAsync(_closingCts.Token);
             await RefreshLocationComboAsync(_closingCts.Token);
             await ApplyFiltersAndStatsAsync();
-            TxtStatusBar.Text = $"{selected.Count:N0} kişi veritabanından kalıcı olarak silindi.";
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -1397,7 +1381,6 @@ public partial class MainWindow : Window
         var selected = GetSelectedItems();
         if (selected.Count == 0)
         {
-            TxtStatusBar.Text = "Grup atamak için kişi seçin.";
             return;
         }
 
@@ -1412,11 +1395,9 @@ public partial class MainWindow : Window
                 item.IsSelected = false;
             }
 
-            TxtStatusBar.Text = $"{selected.Count:N0} kişi için grup kaydediliyor...";
             if (_db != null) await _db.UpdateItemsAsync(selected, _closingCts.Token);
             await RefreshGroupComboAsync(_closingCts.Token);
             await ApplyFiltersAndStatsAsync();
-            TxtStatusBar.Text = $"{selected.Count:N0} kişi '{(string.IsNullOrEmpty(group) ? "(Grupsuz)" : group)}' grubuna atandı.";
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -1430,7 +1411,6 @@ public partial class MainWindow : Window
         var selected = GetSelectedItems();
         if (selected.Count == 0)
         {
-            TxtStatusBar.Text = "Not eklemek için kişi seçin.";
             return;
         }
 
@@ -1445,10 +1425,8 @@ public partial class MainWindow : Window
                 item.IsSelected = false;
             }
 
-            TxtStatusBar.Text = $"{selected.Count:N0} kişi için not kaydediliyor...";
             if (_db != null) await _db.UpdateItemsAsync(selected, _closingCts.Token);
             UpdateSelectionCount();
-            TxtStatusBar.Text = $"{selected.Count:N0} kişiye not eklendi.";
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -1462,14 +1440,12 @@ public partial class MainWindow : Window
         var selected = GetSelectedItems().Where(x => !string.IsNullOrWhiteSpace(x.Url)).Take(5).ToList();
         if (selected.Count == 0)
         {
-            TxtStatusBar.Text = "Geçerli LinkedIn URL'sine sahip seçili kişi yok.";
             return;
         }
 
         foreach (var item in selected)
             OpenUrl(item.Url);
 
-        TxtStatusBar.Text = $"{selected.Count} profil dış tarayıcıda açıldı (en fazla 5).";
     }
 
     private void GridConnections_MouseDoubleClick(object sender, MouseButtonEventArgs e)
@@ -1480,7 +1456,6 @@ public partial class MainWindow : Window
             {
                 _activePreviewItem = item;
                 LinkedInWebView.CoreWebView2.Navigate(item.Url);
-                TxtStatusBar.Text = $"Önizleniyor: {item.FullName}";
             }
             else
             {
@@ -1501,7 +1476,6 @@ public partial class MainWindow : Window
         {
             _activePreviewItem = item;
             LinkedInWebView.CoreWebView2.Navigate(item.Url);
-            TxtStatusBar.Text = $"Önizleniyor: {item.FullName}";
         }
     }
 
@@ -1587,7 +1561,6 @@ public partial class MainWindow : Window
     {
         if (_removeQueueCts != null)
         {
-            TxtStatusBar.Text = "Kaldırma kuyruğu çalışırken tekli kaldırma yapılamaz.";
             return;
         }
 
@@ -1608,9 +1581,7 @@ public partial class MainWindow : Window
         BtnRemoveSingle.IsEnabled = false;
         try
         {
-            TxtStatusBar.Text = $"Kaldırılıyor: {item.FullName}...";
             var (ok, msg) = await RemoveConnectionInWebViewAsync(item, _closingCts.Token);
-            TxtStatusBar.Text = msg;
             await ApplyFiltersAndStatsAsync();
             if (!ok)
                 MessageBox.Show(msg, "Kaldırma Başarısız", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -1683,7 +1654,6 @@ public partial class MainWindow : Window
             {
                 if (token.IsCancellationRequested) break;
                 var item = queue[i];
-                TxtStatusBar.Text = $"Kuyruk ({i + 1}/{queue.Count}): {item.FullName} kaldırılıyor...";
                 var (ok, msg) = await RemoveConnectionInWebViewAsync(item, token);
                 if (ok) removed++; else failed++;
                 await ApplyFiltersAndStatsAsync();
@@ -1691,16 +1661,13 @@ public partial class MainWindow : Window
                 if (i + 1 < queue.Count && !token.IsCancellationRequested)
                 {
                     int waitMs = Random.Shared.Next(minDelaySec * 1000, maxDelaySec * 1000 + 1);
-                    TxtStatusBar.Text = $"{msg} — Sonraki kişi için {waitMs / 1000.0:F1} sn bekleniyor...";
                     await Task.Delay(waitMs, token);
                 }
             }
 
-            TxtStatusBar.Text = $"Kuyruk tamamlandı: {removed} kaldırıldı, {failed} başarısız.";
         }
         catch (OperationCanceledException)
         {
-            TxtStatusBar.Text = $"Kuyruk durduruldu ({removed} kaldırıldı, {failed} başarısız).";
         }
         finally
         {
@@ -1739,7 +1706,6 @@ public partial class MainWindow : Window
 
         if (visibleUncached.Count == 0)
         {
-            TxtStatusBar.Text = "Ekranda fotoğrafı önbelleklenmemiş kişi yok.";
             return;
         }
 
@@ -1755,7 +1721,6 @@ public partial class MainWindow : Window
             {
                 if (token.IsCancellationRequested) break;
                 _activePreviewItem = item;
-                TxtStatusBar.Text = $"Lazy foto yükleniyor ({done + 1}/{visibleUncached.Count}): {item.FullName}...";
 
                 await NavigateAndWaitAsync(item.Url, token);
                 await Task.Delay(1200, token);
@@ -1763,13 +1728,9 @@ public partial class MainWindow : Window
                 done++;
             }
 
-            TxtStatusBar.Text = token.IsCancellationRequested
-                ? $"Tarama durduruldu ({done} kişi işlendi)."
-                : $"Görünen {done} kişinin fotoğraf ve konum bilgisi önbelleklendi.";
         }
         catch (OperationCanceledException)
         {
-            TxtStatusBar.Text = "Lazy foto yükleme durduruldu.";
         }
         finally
         {
@@ -1851,7 +1812,6 @@ public partial class MainWindow : Window
         CmbInteraction.SelectedIndex = 0;
         _isInitializing = false;
         _ = ApplyFiltersAndStatsAsync();
-        TxtStatusBar.Text = "Filtreler sıfırlandı.";
     }
 
     private async void BtnImportCsv_Click(object sender, RoutedEventArgs e)
@@ -1866,10 +1826,8 @@ public partial class MainWindow : Window
 
         try
         {
-            TxtStatusBar.Text = "CSV içe aktarılıyor...";
             var (added, existing) = await _db.ImportFromCsvAsync(dlg.FileName, _closingCts.Token);
             await LoadFromDatabaseAsync(_closingCts.Token);
-            TxtStatusBar.Text = $"CSV içe aktarıldı: {added:N0} yeni kayıt eklendi, {existing:N0} mevcut kayıt korundu.";
             MessageBox.Show(
                 $"{added:N0} yeni kayıt SQLite veritabanına eklendi.\n{existing:N0} mevcut kayıt (grup/not/kaldırılan durumları) korundu.",
                 "CSV İçe Aktarma",
@@ -1890,7 +1848,6 @@ public partial class MainWindow : Window
         {
             _activePreviewItem = null;
             LinkedInWebView.CoreWebView2.Navigate(url);
-            TxtStatusBar.Text = "Sağ panelde LinkedIn 1. derece kişi araması açıldı (Konum filtresi ekleyebilirsiniz).";
         }
         else
         {
@@ -1920,9 +1877,7 @@ public partial class MainWindow : Window
                     return;
                 }
 
-                TxtStatusBar.Text = "Tüm bağlantılar CSV olarak dışa aktarılıyor...";
                 await CsvService.ExportAllConnectionsAsync(dlg.FileName, source, _closingCts.Token);
-                TxtStatusBar.Text = $"{source.Count:N0} kişi (tam yedek) dışa aktarıldı: {dlg.FileName}";
                 MessageBox.Show($"{source.Count:N0} kişi '{dlg.FileName}' dosyasına aktarıldı.", "Dışa Aktarma Tamamlandı", MessageBoxButton.OK, MessageBoxImage.Information);
             }
             else
@@ -1937,9 +1892,7 @@ public partial class MainWindow : Window
                     return;
                 }
 
-                TxtStatusBar.Text = "Silinecekler kuyruğu dışa aktarılıyor...";
                 await CsvService.ExportRemoveQueueAsync(dlg.FileName, source, _closingCts.Token);
-                TxtStatusBar.Text = $"{count:N0} kişi dışa aktarıldı: {dlg.FileName}";
                 MessageBox.Show($"{count:N0} kişi '{dlg.FileName}' dosyasına aktarıldı.", "Dışa Aktarma Tamamlandı", MessageBoxButton.OK, MessageBoxImage.Information);
             }
         }
@@ -1954,7 +1907,6 @@ public partial class MainWindow : Window
     {
         if (_db == null)
         {
-            TxtStatusBar.Text = "Veritabanı henüz hazır değil.";
             return;
         }
 
@@ -1969,9 +1921,7 @@ public partial class MainWindow : Window
 
         try
         {
-            TxtStatusBar.Text = "Veritabanı yedekleniyor...";
             await _db.BackupDatabaseAsync(dlg.FileName, _closingCts.Token);
-            TxtStatusBar.Text = $"Veritabanı yedeği alındı: {dlg.FileName}";
             MessageBox.Show($"SQLite veritabanı başarıyla yedeklendi:\n{dlg.FileName}", "DB Yedekleme Tamamlandı", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (OperationCanceledException) { }

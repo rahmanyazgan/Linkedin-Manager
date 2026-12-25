@@ -10,21 +10,33 @@
         WindowStartupLocation="CenterScreen"
         PreviewKeyDown="Window_PreviewKeyDown">
 
+    <DockPanel>
+        <!-- Classic Menu Bar (File / Help) -->
+        <Menu DockPanel.Dock="Top" Background="White" BorderBrush="#E5E7EB" BorderThickness="0,0,0,1" Padding="4,2">
+            <MenuItem x:Name="MenuFile" Header="Dosya">
+                <MenuItem x:Name="MenuImportCsv" Header="CSV İçe Aktar..." Click="BtnImportCsv_Click"/>
+                <MenuItem x:Name="MenuExportCsv" Header="CSV Dışa Aktar..." Click="BtnExportRemove_Click"/>
+                <MenuItem x:Name="MenuBackupDb" Header="DB Yedekle..." Click="BtnBackupDb_Click"/>
+                <Separator/>
+                <MenuItem x:Name="MenuExit" Header="Çıkış" InputGestureText="Alt+F4" Click="MenuExit_Click"/>
+            </MenuItem>
+            <MenuItem x:Name="MenuHelp" Header="Yardım">
+                <MenuItem x:Name="MenuAbout" Header="Hakkında" Click="MenuAbout_Click"/>
+            </MenuItem>
+        </Menu>
+
     <Grid Margin="12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Header Bar -->
         <Border Grid.Row="0" Background="White" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
             <DockPanel LastChildFill="False">
-                <StackPanel Orientation="Vertical" DockPanel.Dock="Left">
-                    <TextBlock x:Name="TxtAppTitle" Text="LinkedIn Bağlantı Yöneticisi" FontSize="19" FontWeight="Bold" Foreground="#0F766E"/>
-                    <TextBlock x:Name="TxtDbInfo" Text="Veritabanı yükleniyor..." FontSize="12" Foreground="#666666"/>
-                </StackPanel>
+                <TextBlock x:Name="TxtAppTitle" Text="LinkedIn Bağlantı Yöneticisi" FontSize="19" FontWeight="Bold"
+                           Foreground="#0F766E" VerticalAlignment="Center" DockPanel.Dock="Left"/>
 
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
                     <UniformGrid Columns="6" Width="710">
@@ -172,15 +184,19 @@
                     </UniformGrid>
 
                     <!-- Bulk Status Actions -->
-                    <WrapPanel Grid.Row="1" Margin="0,0,0,6" VerticalAlignment="Center">
-                        <TextBlock x:Name="LblSelected" Text="Seçilen:" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,6,0"/>
-                        <Button x:Name="BtnMarkKeep" Content="Kalsın" Click="BtnMarkKeep_Click" Background="#057642"/>
-                        <Button x:Name="BtnMarkReview" Content="İncele" Click="BtnMarkReview_Click" Background="#D97706"/>
-                        <Button x:Name="BtnMarkRemove" Content="Silinecek" Click="BtnMarkRemove_Click" Background="#CC1016"/>
-                        <Button x:Name="BtnMarkClear" Content="İşareti Kaldır" Click="BtnMarkClear_Click" Background="#6B7280"/>
-                        <Button x:Name="BtnRestoreActive" Content="Aktife Geri Al" Click="BtnRestoreActive_Click" Background="#059669" Visibility="Collapsed"/>
-                        <Button x:Name="BtnOpenProfiles" Content="Dış Tarayıcıda Aç" Click="BtnOpenProfiles_Click" Background="#0A66C2" Margin="8,0,4,0"/>
-                    </WrapPanel>
+                    <DockPanel Grid.Row="1" Margin="0,0,0,6">
+                        <TextBlock x:Name="TxtSelectedCount" Text="Seçili: 0" Foreground="#0A66C2" FontWeight="SemiBold" FontSize="12"
+                                   VerticalAlignment="Center" DockPanel.Dock="Right" Margin="8,0,2,0"/>
+                        <WrapPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="LblSelected" Text="Seçilen:" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,6,0"/>
+                            <Button x:Name="BtnMarkKeep" Content="Kalsın" Click="BtnMarkKeep_Click" Background="#057642"/>
+                            <Button x:Name="BtnMarkReview" Content="İncele" Click="BtnMarkReview_Click" Background="#D97706"/>
+                            <Button x:Name="BtnMarkRemove" Content="Silinecek" Click="BtnMarkRemove_Click" Background="#CC1016"/>
+                            <Button x:Name="BtnMarkClear" Content="İşareti Kaldır" Click="BtnMarkClear_Click" Background="#6B7280"/>
+                            <Button x:Name="BtnRestoreActive" Content="Aktife Geri Al" Click="BtnRestoreActive_Click" Background="#059669" Visibility="Collapsed"/>
+                            <Button x:Name="BtnOpenProfiles" Content="Dış Tarayıcıda Aç" Click="BtnOpenProfiles_Click" Background="#0A66C2" Margin="8,0,4,0"/>
+                        </WrapPanel>
+                    </DockPanel>
 
                     <!-- Bulk Group & Note Assignment -->
                     <WrapPanel Grid.Row="2" Margin="0,0,0,8" VerticalAlignment="Center">
@@ -319,13 +335,6 @@
                 </Grid>
             </Border>
         </Grid>
-
-        <!-- Bottom Status Bar -->
-        <Border Grid.Row="3" Background="White" CornerRadius="6" Padding="10,6" Margin="0,10,0,0">
-            <DockPanel>
-                <TextBlock x:Name="TxtStatusBar" Text="Hazır." Foreground="#374151" FontSize="12" DockPanel.Dock="Left"/>
-                <TextBlock x:Name="TxtSelectedCount" Text="Seçili: 0" Foreground="#0A66C2" FontWeight="SemiBold" FontSize="12" DockPanel.Dock="Right"/>
-            </DockPanel>
-        </Border>
     </Grid>
+    </DockPanel>
 </Window>

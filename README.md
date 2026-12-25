@@ -15,7 +15,7 @@ On binlerce LinkedIn bağlantınızı yerel **SQLite** veritabanı üzerinde hı
 - **Lazy Loading Fotoğraf Önbelleği:** Profil fotoğrafları `%TEMP%\linkedin_photo_cache` içinde bellek içi indeksle kilit oluşturmadan önbelleklenir; kaldırılan veya kalıcı silinen kişilerin fotoğrafları diskten otomatik silinir. / Zero-I/O scroll lazy avatar cache in `%TEMP%\linkedin_photo_cache`; automatically purged for removed/deleted people.
 - **Yerleşik LinkedIn Canlı Önizleme (WebView2):** Kendi LinkedIn oturumunuzla profil önizleme, otomatik **Konum / Unvan / Fotoğraf** çekme, **1. Derece + Bölge** araması, tekli kaldırma ve ayarlanabilir bekleme süreli kontrollü toplu kaldırma kuyruğu.
 - **Aktif / Kaldırılanlar Sekmeleri & Geri Al:** Kaldırılan kişiler aktif listeden gizlenip *Kaldırılanlar* sekmesine taşınır; `Aktife Geri Al` (`Restore to Active`), `DB'den Tamamen Sil` (`Delete Permanently`), `Ctrl+Z` (20 adımlı geri alma) ve tam CSV dışa aktarma desteği bulunur.
-- **Özgün Uygulama İkonu:** Hiçbir üçüncü taraf marka/logo içermeyen özgün ağ düğümü (network hub) uygulama simgesi (`Assets/app.ico`).
+- **Özgün Uygulama İkonu & Klasik Menü:** Hiçbir üçüncü taraf marka/logo içermeyen özgün ağ düğümü (network hub) uygulama simgesi (`Assets/app.ico`), `Dosya` (`CSV İçe/Dışa Aktar`, `DB Yedekle`, `Çıkış`) ve `Yardım → Hakkında` penceresi.
 
 ---
 
