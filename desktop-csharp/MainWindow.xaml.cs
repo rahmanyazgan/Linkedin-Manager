@@ -1497,8 +1497,9 @@ public partial class MainWindow : Window
 
     private void GridInvitations_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_withdrawQueueCts != null) return;
-        if (GridInvitations.SelectedItem is InvitationItem inv)
+        if (_withdrawQueueCts != null || _invSyncCts != null) return;
+        if (IsInsideCheckBox(Mouse.DirectlyOver as DependencyObject)) return;
+        if (GridInvitations.SelectedItems.Count == 1 && GridInvitations.SelectedItem is InvitationItem inv)
         {
             _activeInvitation = inv;
             if (ChkAutoPreview.IsChecked == true && !string.IsNullOrWhiteSpace(inv.ProfileUrl) &&
@@ -2138,7 +2139,7 @@ public partial class MainWindow : Window
     {
         while (dep != null)
         {
-            if (dep is CheckBox) return true;
+            if (dep is CheckBox || (dep is DataGridCell cell && cell.Column?.DisplayIndex == 0)) return true;
             dep = dep is Visual visual
                 ? VisualTreeHelper.GetParent(visual)
                 : LogicalTreeHelper.GetParent(dep);
