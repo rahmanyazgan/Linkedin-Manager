@@ -58,14 +58,15 @@ public partial class MainWindow : Window
     private TaskCompletionSource<bool>? _navTcs;
 
     private const string ClickPendingButtonJs = @"(() => {
+        const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u0131/g, 'i').toLowerCase().trim();
         const root = document.querySelector('main section') || document.querySelector('main') || document;
-        const buttons = Array.from(root.querySelectorAll('button'));
+        const buttons = Array.from(root.querySelectorAll('button, [role=""button""]'));
         const btn = buttons.find(b => {
-            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-            const txt = (b.innerText || '').trim().toLowerCase();
+            const aria = norm(b.getAttribute('aria-label'));
+            const txt = norm(b.innerText || b.textContent);
             return txt === 'beklemede' || txt === 'pending' ||
-                   txt === 'geri al' || txt === 'withdraw' ||
-                   aria.includes('beklemede') || aria.includes('pending') || aria.includes('withdraw');
+                   txt === 'geri al' || txt === 'geri cek' || txt === 'withdraw' ||
+                   aria.includes('beklemede') || aria.includes('pending') || aria.includes('withdraw') || aria.includes('geri al');
         });
         if (!btn) return 'not_found';
         btn.click();
@@ -1734,15 +1735,24 @@ public partial class MainWindow : Window
             _activePreviewItem = null;
             _activeInvitation = inv;
             string slug = CsvService.NormalizeProfileSlug(inv.ProfileUrl);
-            if (!await ClickWithdrawOnSentPageAsync(slug, inv.PersonName, token))
+            if (!string.IsNullOrWhiteSpace(inv.ProfileUrl))
             {
-                if (string.IsNullOrWhiteSpace(inv.ProfileUrl))
-                    return (false, Loc.S("Gönderilenler sayfasında kişi bulunamadı ve profil URL'si eksik.", "Invitation not found on Sent page and profile URL is missing."));
-                // Fallback: withdraw via the profile page's Pending button.
-                await NavigateAndWaitAsync(inv.ProfileUrl, token);
-                await Task.Delay(2000, token);
+                string currentSlug = CsvService.NormalizeProfileSlug(LinkedInWebView.Source?.ToString());
+                if (slug.Length == 0 || !slug.Equals(currentSlug, StringComparison.OrdinalIgnoreCase))
+                {
+                    await NavigateAndWaitAsync(inv.ProfileUrl, token);
+                    await Task.Delay(2200, token);
+                }
                 if (await ExecJsAsync(ClickPendingButtonJs) != "clicked")
-                    return (false, Loc.S("'Beklemede / Pending' butonu bulunamadı (zaten geri alınmış veya kabul edilmiş olabilir).", "'Pending' button not found (already withdrawn or accepted)."));
+                {
+                    await Task.Delay(1000, token);
+                    if (await ExecJsAsync(ClickPendingButtonJs) != "clicked")
+                        return (false, Loc.S("'Beklemede / Pending' butonu bulunamadı (zaten geri alınmış veya kabul edilmiş olabilir).", "'Pending' button not found (already withdrawn or accepted)."));
+                }
+            }
+            else if (!await ClickWithdrawOnSentPageAsync(slug, inv.PersonName, token))
+            {
+                return (false, Loc.S("Gönderilenler sayfasında kişi bulunamadı ve profil URL'si eksik.", "Invitation not found on Sent page and profile URL is missing."));
             }
 
             await Task.Delay(800, token);
@@ -1806,8 +1816,9 @@ public partial class MainWindow : Window
             {
                 if (token.IsCancellationRequested) break;
                 var inv = checkedInvs[i];
-                await WithdrawInvitationInWebViewAsync(inv, token);
-                inv.IsSelected = false;
+                BtnWithdrawQueue.Content = Loc.F("İptali Durdur ({0}/{1})", "Stop Withdraw ({0}/{1})", i + 1, checkedInvs.Count);
+                var (ok, _) = await WithdrawInvitationInWebViewAsync(inv, token);
+                if (ok) inv.IsSelected = false;
                 ApplyInvitationsFilter();
                 if (i + 1 < checkedInvs.Count && !token.IsCancellationRequested)
                     await Task.Delay(Random.Shared.Next(delayMin * 1000, delayMax * 1000 + 1), token);

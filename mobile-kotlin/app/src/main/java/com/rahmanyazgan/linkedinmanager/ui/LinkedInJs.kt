@@ -5,14 +5,15 @@ object LinkedInJs {
 
     const val CLICK_PENDING = """
         (() => {
+            const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u0131/g, 'i').toLowerCase().trim();
             const root = document.querySelector('main section') || document.querySelector('main') || document;
-            const buttons = Array.from(root.querySelectorAll('button'));
+            const buttons = Array.from(root.querySelectorAll('button, [role="button"]'));
             const btn = buttons.find(b => {
-                const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-                const txt = (b.innerText || '').trim().toLowerCase();
+                const aria = norm(b.getAttribute('aria-label'));
+                const txt = norm(b.innerText || b.textContent);
                 return txt === 'beklemede' || txt === 'pending' ||
-                       txt === 'geri al' || txt === 'withdraw' ||
-                       aria.includes('beklemede') || aria.includes('pending') || aria.includes('withdraw');
+                       txt === 'geri al' || txt === 'geri cek' || txt === 'withdraw' ||
+                       aria.includes('beklemede') || aria.includes('pending') || aria.includes('withdraw') || aria.includes('geri al');
             });
             if (!btn) return 'not_found';
             btn.click();

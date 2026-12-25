@@ -269,22 +269,29 @@ private fun TabletRootScreen(vm: MainViewModel) {
     suspend fun withdrawSingleInWebView(wv: WebView, inv: InvitationItem): Boolean {
         vm.activePreviewItem = null
         vm.activeInvitation = inv
-        ensureSentPage(wv)
         val slug = CsvParser.normalizeProfileSlug(inv.profileUrl)
-        val js = LinkedInJs.WITHDRAW_ON_SENT_PAGE
-            .replace("__SLUG__", JSONObject.quote(slug))
-            .replace("__NAME__", JSONObject.quote(inv.personName))
-        var clicked = false
-        for (i in 0 until 15) {
-            if (evalJsSuspend(wv, js) == "clicked") { clicked = true; break }
-            evalJsSuspend(wv, LinkedInJs.LOAD_MORE_SENT)
-            delay(1500)
-        }
-        if (!clicked) {
-            if (inv.profileUrl.isBlank()) return false
-            wv.loadUrl(inv.profileUrl)
-            delay(2400)
-            if (evalJsSuspend(wv, LinkedInJs.CLICK_PENDING) != "clicked") return false
+        if (inv.profileUrl.isNotBlank()) {
+            val currentSlug = CsvParser.normalizeProfileSlug(wv.url ?: "")
+            if (slug.isEmpty() || !slug.equals(currentSlug, ignoreCase = true)) {
+                wv.loadUrl(inv.profileUrl)
+                delay(2400)
+            }
+            if (evalJsSuspend(wv, LinkedInJs.CLICK_PENDING) != "clicked") {
+                delay(1000)
+                if (evalJsSuspend(wv, LinkedInJs.CLICK_PENDING) != "clicked") return false
+            }
+        } else {
+            ensureSentPage(wv)
+            val js = LinkedInJs.WITHDRAW_ON_SENT_PAGE
+                .replace("__SLUG__", JSONObject.quote(slug))
+                .replace("__NAME__", JSONObject.quote(inv.personName))
+            var clicked = false
+            for (i in 0 until 15) {
+                if (evalJsSuspend(wv, js) == "clicked") { clicked = true; break }
+                evalJsSuspend(wv, LinkedInJs.LOAD_MORE_SENT)
+                delay(1500)
+            }
+            if (!clicked) return false
         }
         delay(800)
         var modalRes = evalJsSuspend(wv, LinkedInJs.CONFIRM_WITHDRAW_MODAL)
