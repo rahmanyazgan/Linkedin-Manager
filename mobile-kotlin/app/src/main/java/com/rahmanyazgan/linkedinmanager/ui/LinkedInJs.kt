@@ -137,19 +137,28 @@ object LinkedInJs {
 
     const val EXTRACT_PROFILE = """
         (() => {
-            const imgs = Array.from(document.querySelectorAll('img'));
+            const topCard = document.querySelector('main section') || document.querySelector('main');
             let photo = '';
-            for (const img of imgs) {
-                const src = img.src || '';
-                const cls = (img.className || '').toString();
-                if (src.includes('media.licdn.com/dms/image') &&
-                    (src.includes('profile-displayphoto') || cls.includes('pv-top-card-profile-picture') || cls.includes('EntityPhoto'))) {
-                    photo = src;
-                    break;
+            if (topCard) {
+                const imgs = Array.from(topCard.querySelectorAll('img'));
+                let bestScore = -1;
+                for (const img of imgs) {
+                    const src = img.src || '';
+                    const cls = (img.className || '').toString();
+                    if (!src.includes('media.licdn.com/dms/image')) continue;
+                    if (src.includes('profile-displaybackgroundimage') || src.includes('company-logo')) continue;
+                    const isProfile = src.includes('profile-displayphoto') || src.includes('profile-framedphoto') ||
+                                      cls.includes('pv-top-card-profile-picture');
+                    if (!isProfile && !cls.includes('EntityPhoto')) continue;
+                    const r = img.getBoundingClientRect();
+                    const w = r.width || img.naturalWidth || 0;
+                    const h = r.height || img.naturalHeight || 0;
+                    if (w < 64 || h < 64 || Math.abs(w - h) > Math.max(w, h) * 0.25) continue;
+                    const score = (isProfile ? 1000 : 0) + Math.min(w, h);
+                    if (score > bestScore) { bestScore = score; photo = src; }
                 }
             }
 
-            const topCard = document.querySelector('main section') || document.querySelector('main') || document.body;
             const lines = (topCard ? topCard.innerText || '' : '')
                 .split(/\r?\n/).map(s => s.trim()).filter(Boolean);
 
