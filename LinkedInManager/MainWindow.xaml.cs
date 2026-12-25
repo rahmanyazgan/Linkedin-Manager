@@ -53,11 +53,14 @@ public partial class MainWindow : Window
 
     private readonly record struct FilterSnapshot(
         bool ShowingRemovedTab,
-        string Status,
+        int StatusIndex,
+        int YearIndex,
         string Year,
+        int GroupIndex,
         string Group,
+        int LocationIndex,
         string Location,
-        string Interaction,
+        int InteractionIndex,
         string Query);
 
     private readonly record struct FilterResult(
@@ -224,6 +227,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         InitStaticFilters();
+        ApplyLocalization();
 
         _searchDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
         _searchDebounceTimer.Tick += (_, _) =>
@@ -245,27 +249,160 @@ public partial class MainWindow : Window
 
     private void InitStaticFilters()
     {
+        int prevStatus = Math.Max(0, CmbStatus.SelectedIndex);
         CmbStatus.ItemsSource = new[]
         {
-            "Tümü",
-            "İşaretsiz",
-            "Kalsın",
-            "İncele",
-            "Silinecek"
+            Loc.S("Tümü", "All"),
+            Loc.S("İşaretsiz", "Unmarked"),
+            Loc.S("Kalsın", "Keep"),
+            Loc.S("İncele", "Review"),
+            Loc.S("Silinecek", "To Remove")
         };
-        CmbStatus.SelectedIndex = 0;
+        CmbStatus.SelectedIndex = Math.Min(prevStatus, 4);
 
+        int prevInteraction = Math.Max(0, CmbInteraction.SelectedIndex);
         CmbInteraction.ItemsSource = new[]
         {
-            "Tümü",
-            "Etkileşim Var (Mesaj/Onay)",
-            "Mesajlaşılanlar",
-            "Onaylaşılanlar",
-            "Sıfır Etkileşim (Tanımadıklarım)",
-            "Beni Ekleyenler",
-            "Benim Eklediklerim"
+            Loc.S("Tümü", "All"),
+            Loc.S("Etkileşim Var (Mesaj/Onay)", "Has Interaction (Msg/End.)"),
+            Loc.S("Mesajlaşılanlar", "Messaged"),
+            Loc.S("Onaylaşılanlar", "Endorsed"),
+            Loc.S("Sıfır Etkileşim (Tanımadıklarım)", "Zero Interaction (Unknowns)"),
+            Loc.S("Beni Ekleyenler", "Incoming Invites"),
+            Loc.S("Benim Eklediklerim", "Sent by Me")
         };
-        CmbInteraction.SelectedIndex = 0;
+        CmbInteraction.SelectedIndex = Math.Min(prevInteraction, 6);
+    }
+
+    private void ApplyLocalization()
+    {
+        bool prevInit = _isInitializing;
+        _isInitializing = true;
+
+        Title = Loc.S("LinkedIn Bağlantı Yöneticisi", "LinkedIn Connection Manager");
+        TxtAppTitle.Text = Title;
+        BtnToggleLang.Content = Loc.IsEn ? "TR" : "EN";
+
+        if (_db != null)
+            TxtDbInfo.Text = Loc.F("SQLite Veritabanı: {0}", "SQLite Database: {0}", _db.DbPath);
+        else
+            TxtDbInfo.Text = Loc.S("Veritabanı yükleniyor...", "Loading database...");
+
+        BtnImportCsv.Content = Loc.S("CSV İçe Aktar", "Import CSV");
+        BtnLazyLoadPhotos.Content = _lazyScanCts != null
+            ? Loc.S("Taramayı Durdur", "Stop Scan")
+            : Loc.S("Fotoları Yükle", "Load Photos");
+        BtnLazyLoadPhotos.ToolTip = Loc.S("Ekranda görünen kişilerin fotoğraflarını lazy loading ile yükler", "Lazily loads photos of visible connections");
+        BtnRegionSearch.Content = Loc.S("Bölge Ara (1.)", "Region Search");
+        BtnRegionSearch.ToolTip = Loc.S("LinkedIn 1. derece + Konum aramasını sağ panelde açar", "Opens LinkedIn 1st-degree + Location search in the right panel");
+        BtnRemoveQueue.Content = _removeQueueCts != null
+            ? Loc.S("Kuyruğu Durdur", "Stop Queue")
+            : Loc.S("Kuyruğu Kaldır", "Run Queue");
+        BtnRemoveQueue.ToolTip = Loc.S("'Silinecek' işaretli kişileri güvenli hızda kaldırır", "Removes connections marked 'To Remove' at a safe pace");
+        BtnExportCsv.Content = Loc.S("CSV Dışa Aktar", "Export CSV");
+        BtnExportCsv.ToolTip = Loc.S("Silinecekler kuyruğunu veya tüm bağlantıları CSV olarak dışa aktarır", "Exports remove queue or full connections backup to CSV");
+        BtnBackupDb.Content = Loc.S("DB Yedekle", "Backup DB");
+        BtnBackupDb.ToolTip = Loc.S("SQLite veritabanının güvenli yedeğini oluşturur", "Creates a safe online backup of the SQLite database");
+
+        LblStatActive.Text = Loc.S("Aktif Bağlantı", "Active Connections");
+        LblStatRemoved.Text = Loc.S("Kaldırılanlar", "Removed");
+        LblStatKeep.Text = Loc.S("Kalsın", "Keep");
+        LblStatReview.Text = Loc.S("İncele", "Review");
+        LblStatRemove.Text = Loc.S("Silinecek", "To Remove");
+        LblStatFiltered.Text = Loc.S("Görünen", "Visible");
+
+        CardActive.ToolTip = Loc.S("Aktif bağlantıları göster", "Show active connections");
+        CardRemoved.ToolTip = Loc.S("Kaldırılan kişileri göster", "Show removed connections");
+        CardKeep.ToolTip = Loc.S("'Kalsın' işaretlileri filtrele", "Filter 'Keep' connections");
+        CardReview.ToolTip = Loc.S("'İncele' işaretlileri filtrele", "Filter 'Review' connections");
+        CardRemove.ToolTip = Loc.S("'Silinecek' işaretlileri filtrele", "Filter 'To Remove' connections");
+
+        LblFilterHeader.Text = Loc.S("Filtreleme ve Gruplama", "Filter & Group");
+        LblSearch.Text = Loc.S("Arama (Ad, Unvan, Konum, Grup, Not)", "Search (Name, Headline, Location, Group, Note)");
+        LblYear.Text = Loc.S("Bağlantı Yılı", "Connected Year");
+        LblStatus.Text = Loc.S("Durum", "Status");
+        LblGroupFilter.Text = Loc.S("Grup", "Group");
+        LblLocation.Text = Loc.S("Konum", "Location");
+        LblInteraction.Text = Loc.S("Etkileşim / Tanıdıklık", "Interaction / Familiarity");
+        ChkAutoPreview.Content = Loc.S("Tıklayınca sağda profili aç", "Open profile on click");
+        ChkAutoDetectRemoved.Content = Loc.S("Bağlantı kesilmişse otomatik gizle", "Auto-hide if disconnected");
+        BtnResetFilters.Content = Loc.S("Filtreleri Temizle", "Reset Filters");
+
+        LblAutoSettings.Text = Loc.S("Otomasyon Ayarları", "Automation Settings");
+        LblQueueLimit.Text = Loc.S("Kuyruk Limiti", "Queue Limit");
+        LblDelayRange.Text = Loc.S("Bekleme (Min/Max sn)", "Delay (Min/Max s)");
+        LblPhotoLimit.Text = Loc.S("Foto Tarama Limiti", "Photo Scan Limit");
+        LblShortcutsHeader.Text = Loc.S("Kısayollar & Bilgi", "Shortcuts & Info");
+        TxtShortcutsInfo.Text = Loc.S(
+            "• K: Kalsın, I: İncele, S/Del: Silinecek, Esc: Temizle\n• Ctrl+F: Arama, Ctrl+Z: Son işlemi geri al\n• Tüm veriler connections.db içinde anlık saklanır.\n• Aktif fotoğraflar %TEMP%\\linkedin_photo_cache içinde tutulur; kaldırılan veya kalıcı silinen kişilerin fotoğrafları otomatik silinir.",
+            "• K: Keep, I: Review, S/Del: To Remove, Esc: Clear\n• Ctrl+F: Search, Ctrl+Z: Undo last action\n• All changes are saved instantly to connections.db.\n• Active photos are cached in %TEMP%\\linkedin_photo_cache; photos of removed or deleted people are deleted automatically.");
+
+        BtnDeletePermanent.Content = Loc.S("DB'den Tamamen Sil", "Delete Permanently");
+        BtnDeletePermanent.ToolTip = Loc.S("Seçili kişileri SQLite veritabanından kalıcı olarak siler", "Permanently deletes selected rows from SQLite");
+        LblSelected.Text = Loc.S("Seçilen:", "Selected:");
+        BtnMarkKeep.Content = Loc.S("Kalsın", "Keep");
+        BtnMarkKeep.ToolTip = Loc.S("Kısayol: K", "Shortcut: K");
+        BtnMarkReview.Content = Loc.S("İncele", "Review");
+        BtnMarkReview.ToolTip = Loc.S("Kısayol: I", "Shortcut: I");
+        BtnMarkRemove.Content = Loc.S("Silinecek", "To Remove");
+        BtnMarkRemove.ToolTip = Loc.S("Kısayol: S veya Delete", "Shortcut: S or Delete");
+        BtnMarkClear.Content = Loc.S("İşareti Kaldır", "Clear Mark");
+        BtnMarkClear.ToolTip = Loc.S("Kısayol: Esc", "Shortcut: Esc");
+        BtnRestoreActive.Content = Loc.S("Aktife Geri Al", "Restore to Active");
+        BtnOpenProfiles.Content = Loc.S("Dış Tarayıcıda Aç", "Open in Browser");
+        LblAssignGroup.Text = Loc.S("Grup:", "Group:");
+        BtnAssignGroup.Content = Loc.S("Gruba Ata", "Assign Group");
+        LblAssignNote.Text = Loc.S("Not:", "Note:");
+        BtnAssignNote.Content = Loc.S("Not Ekle", "Add Note");
+
+        ChkSelectAll.ToolTip = Loc.S("Görünenlerin tümünü seç / temizle", "Select / deselect all visible rows");
+        ColPhoto.Header = Loc.S("Foto", "Photo");
+        ColFullName.Header = Loc.S("Ad Soyad", "Full Name");
+        ColHeadline.Header = Loc.S("Unvan", "Headline");
+        ColLocation.Header = Loc.S("Konum", "Location");
+        ColInteraction.Header = Loc.S("Etkileşim", "Interaction");
+        ColDate.Header = Loc.S("Tarih", "Date");
+        ColStatus.Header = Loc.S("Durum", "Status");
+        ColRemovedAt.Header = Loc.S("Kaldırılma", "Removed At");
+        ColGroup.Header = Loc.S("Grup", "Group");
+        ColNote.Header = Loc.S("Not", "Note");
+
+        LblPreviewHeader.Text = Loc.S("LinkedIn Canlı Önizleme", "LinkedIn Live Preview");
+        BtnWebHome.Content = Loc.S("Ana Sayfa", "Home");
+        BtnExtractNow.Content = Loc.S("Fotoyu Çek", "Fetch Photo");
+        BtnRemoveSingle.Content = Loc.S("Bu Kişiyi Kaldır", "Remove Connection");
+
+        InitStaticFilters();
+        RelabelDynamicCombo(CmbYear, Loc.S("Tüm Yıllar", "All Years"), null);
+        RelabelDynamicCombo(CmbGroup, Loc.S("Tüm Gruplar", "All Groups"), Loc.S("(Grupsuz)", "(No Group)"));
+        RelabelDynamicCombo(CmbLocation, Loc.S("Tüm Konumlar", "All Locations"), Loc.S("(Konumsuz)", "(No Location)"));
+
+        BtnTabActive.Content = Loc.F("Aktif Bağlantılar ({0})", "Active Connections ({0})", StatActive.Text);
+        BtnTabRemoved.Content = Loc.F("Kaldırılanlar ({0})", "Removed ({0})", StatRemoved.Text);
+        UpdateSelectionCount();
+
+        foreach (var item in _allItems)
+            item.RefreshLocalizedLabels();
+
+        _isInitializing = prevInit;
+    }
+
+    private static void RelabelDynamicCombo(ComboBox combo, string allLabel, string? emptyLabel)
+    {
+        if (combo.ItemsSource is not IEnumerable<string> existing) return;
+        int idx = Math.Max(0, combo.SelectedIndex);
+        var list = existing.ToList();
+        if (list.Count > 0) list[0] = allLabel;
+        if (emptyLabel != null && list.Count > 1) list[1] = emptyLabel;
+        combo.ItemsSource = list;
+        combo.SelectedIndex = Math.Min(idx, Math.Max(0, list.Count - 1));
+    }
+
+    private void BtnToggleLang_Click(object sender, RoutedEventArgs e)
+    {
+        Loc.Toggle();
+        ApplyLocalization();
+        TxtStatusBar.Text = Loc.S("Dil Türkçe olarak ayarlandı.", "Language switched to English.");
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -409,11 +546,16 @@ public partial class MainWindow : Window
         if (_db == null) return;
 
         var prevFilter = resetFilters
-            ? new FilterSnapshot(false, "Tümü", "Tüm Yıllar", "Tüm Gruplar", "Tüm Konumlar", "Tümü", "")
+            ? new FilterSnapshot(false, 0, 0, "", 0, "", 0, "", 0, "")
             : CaptureFilterSnapshot();
 
         var items = await _db.LoadAllAsync(ct);
         string cacheDir = _cacheDir;
+        string allYearsLabel = Loc.S("Tüm Yıllar", "All Years");
+        string allGroupsLabel = Loc.S("Tüm Gruplar", "All Groups");
+        string noGroupLabel = Loc.S("(Grupsuz)", "(No Group)");
+        string allLocationsLabel = Loc.S("Tüm Konumlar", "All Locations");
+        string noLocationLabel = Loc.S("(Konumsuz)", "(No Location)");
 
         var (years, filterGroups, assignGroups, locations, removedKeys, initialResult) = await Task.Run(() =>
         {
@@ -430,21 +572,21 @@ public partial class MainWindow : Window
                 if (item.Status == ConnectionStatus.Removed) removed.Add(item.Key);
             }
 
-            var yearList = new List<string>(yearSet.Count + 1) { "Tüm Yıllar" };
+            var yearList = new List<string>(yearSet.Count + 1) { allYearsLabel };
             yearList.AddRange(yearSet.OrderByDescending(y => y));
 
             var sortedGroups = groupSet.OrderBy(g => g, StringComparer.OrdinalIgnoreCase).ToList();
-            var filterGroupList = new List<string>(sortedGroups.Count + 2) { "Tüm Gruplar", "(Grupsuz)" };
+            var filterGroupList = new List<string>(sortedGroups.Count + 2) { allGroupsLabel, noGroupLabel };
             filterGroupList.AddRange(sortedGroups);
 
-            var locationList = new List<string>(locationSet.Count + 2) { "Tüm Konumlar", "(Konumsuz)" };
+            var locationList = new List<string>(locationSet.Count + 2) { allLocationsLabel, noLocationLabel };
             locationList.AddRange(locationSet.OrderBy(l => l, StringComparer.OrdinalIgnoreCase));
 
             var effectiveFilter = prevFilter with
             {
-                Year = yearSet.Contains(prevFilter.Year) ? prevFilter.Year : "Tüm Yıllar",
-                Group = prevFilter.Group == "(Grupsuz)" || groupSet.Contains(prevFilter.Group) ? prevFilter.Group : "Tüm Gruplar",
-                Location = prevFilter.Location == "(Konumsuz)" || locationSet.Contains(prevFilter.Location) ? prevFilter.Location : "Tüm Konumlar"
+                YearIndex = prevFilter.YearIndex > 0 && yearSet.Contains(prevFilter.Year) ? prevFilter.YearIndex : 0,
+                GroupIndex = prevFilter.GroupIndex == 1 || (prevFilter.GroupIndex > 1 && groupSet.Contains(prevFilter.Group)) ? prevFilter.GroupIndex : 0,
+                LocationIndex = prevFilter.LocationIndex == 1 || (prevFilter.LocationIndex > 1 && locationSet.Contains(prevFilter.Location)) ? prevFilter.LocationIndex : 0
             };
             var result = ComputeFilterAndStats(items, effectiveFilter, ct);
 
@@ -474,11 +616,11 @@ public partial class MainWindow : Window
 
         string? prevYear = resetFilters ? null : CmbYear.SelectedItem as string;
         CmbYear.ItemsSource = years;
-        CmbYear.SelectedItem = prevYear != null && years.Contains(prevYear) ? prevYear : "Tüm Yıllar";
+        CmbYear.SelectedItem = prevYear != null && years.Contains(prevYear) ? prevYear : allYearsLabel;
 
         string? prevGroup = resetFilters ? null : CmbGroup.SelectedItem as string;
         CmbGroup.ItemsSource = filterGroups;
-        CmbGroup.SelectedItem = prevGroup != null && filterGroups.Contains(prevGroup) ? prevGroup : "Tüm Gruplar";
+        CmbGroup.SelectedItem = prevGroup != null && filterGroups.Contains(prevGroup) ? prevGroup : allGroupsLabel;
 
         string prevAssignGroup = CmbAssignGroup.Text;
         CmbAssignGroup.ItemsSource = assignGroups;
@@ -486,9 +628,9 @@ public partial class MainWindow : Window
 
         string? prevLocation = resetFilters ? null : CmbLocation.SelectedItem as string;
         CmbLocation.ItemsSource = locations;
-        CmbLocation.SelectedItem = prevLocation != null && locations.Contains(prevLocation) ? prevLocation : "Tüm Konumlar";
+        CmbLocation.SelectedItem = prevLocation != null && locations.Contains(prevLocation) ? prevLocation : allLocationsLabel;
 
-        TxtDbInfo.Text = $"SQLite Veritabanı: {_db.DbPath}";
+        TxtDbInfo.Text = Loc.F("SQLite Veritabanı: {0}", "SQLite Database: {0}", _db.DbPath);
         ApplyFilterResultToUi(initialResult);
         _isInitializing = false;
     }
@@ -785,7 +927,7 @@ public partial class MainWindow : Window
             }
 
             var sorted = groupSet.OrderBy(g => g, StringComparer.OrdinalIgnoreCase).ToList();
-            var filterList = new List<string>(sorted.Count + 2) { "Tüm Gruplar", "(Grupsuz)" };
+            var filterList = new List<string>(sorted.Count + 2) { Loc.S("Tüm Gruplar", "All Groups"), Loc.S("(Grupsuz)", "(No Group)") };
             filterList.AddRange(sorted);
             return (filterList, sorted);
         }, ct);
@@ -795,7 +937,7 @@ public partial class MainWindow : Window
         _isInitializing = true;
         string? prev = CmbGroup.SelectedItem as string;
         CmbGroup.ItemsSource = filterGroups;
-        CmbGroup.SelectedItem = prev != null && filterGroups.Contains(prev) ? prev : "Tüm Gruplar";
+        CmbGroup.SelectedItem = prev != null && filterGroups.Contains(prev) ? prev : filterGroups[0];
 
         string prevAssign = CmbAssignGroup.Text;
         CmbAssignGroup.ItemsSource = assignGroups;
@@ -815,7 +957,7 @@ public partial class MainWindow : Window
                     locationSet.Add(item.Location);
             }
 
-            var list = new List<string>(locationSet.Count + 2) { "Tüm Konumlar", "(Konumsuz)" };
+            var list = new List<string>(locationSet.Count + 2) { Loc.S("Tüm Konumlar", "All Locations"), Loc.S("(Konumsuz)", "(No Location)") };
             list.AddRange(locationSet.OrderBy(l => l, StringComparer.OrdinalIgnoreCase));
             return list;
         }, ct);
@@ -825,7 +967,7 @@ public partial class MainWindow : Window
         _isInitializing = true;
         string? prev = CmbLocation.SelectedItem as string;
         CmbLocation.ItemsSource = locations;
-        CmbLocation.SelectedItem = prev != null && locations.Contains(prev) ? prev : "Tüm Konumlar";
+        CmbLocation.SelectedItem = prev != null && locations.Contains(prev) ? prev : locations[0];
         _isInitializing = false;
     }
 
@@ -845,11 +987,14 @@ public partial class MainWindow : Window
 
     private FilterSnapshot CaptureFilterSnapshot() => new(
         _showingRemovedTab,
-        CmbStatus.SelectedItem as string ?? "Tümü",
-        CmbYear.SelectedItem as string ?? "Tüm Yıllar",
-        CmbGroup.SelectedItem as string ?? "Tüm Gruplar",
-        CmbLocation.SelectedItem as string ?? "Tüm Konumlar",
-        CmbInteraction.SelectedItem as string ?? "Tümü",
+        Math.Max(0, CmbStatus.SelectedIndex),
+        Math.Max(0, CmbYear.SelectedIndex),
+        CmbYear.SelectedItem as string ?? "",
+        Math.Max(0, CmbGroup.SelectedIndex),
+        CmbGroup.SelectedItem as string ?? "",
+        Math.Max(0, CmbLocation.SelectedIndex),
+        CmbLocation.SelectedItem as string ?? "",
+        Math.Max(0, CmbInteraction.SelectedIndex),
         TxtSearch.Text.Trim());
 
     private void CancelPendingFilter()
@@ -875,8 +1020,8 @@ public partial class MainWindow : Window
         StatRemove.Text = result.Remove.ToString("N0");
         StatFiltered.Text = result.Filtered.Count.ToString("N0");
 
-        BtnTabActive.Content = $"Aktif Bağlantılar ({result.Active:N0})";
-        BtnTabRemoved.Content = $"Kaldırılanlar ({result.Removed:N0})";
+        BtnTabActive.Content = Loc.F("Aktif Bağlantılar ({0:N0})", "Active Connections ({0:N0})", result.Active);
+        BtnTabRemoved.Content = Loc.F("Kaldırılanlar ({0:N0})", "Removed ({0:N0})", result.Removed);
         UpdateTabStyles();
         UpdateSelectionCount();
     }
@@ -907,13 +1052,21 @@ public partial class MainWindow : Window
     {
         int active = 0, removed = 0, keep = 0, review = 0, remove = 0;
 
-        bool filterStatus = !f.ShowingRemovedTab && f.Status != "Tümü";
-        bool filterYear = f.Year != "Tüm Yıllar";
-        bool filterUnassignedGroup = f.Group == "(Grupsuz)";
-        bool filterNamedGroup = f.Group != "Tüm Gruplar" && !filterUnassignedGroup;
-        bool filterNoLocation = f.Location == "(Konumsuz)";
-        bool filterNamedLocation = f.Location != "Tüm Konumlar" && !filterNoLocation;
-        bool filterInteraction = f.Interaction != "Tümü";
+        bool filterStatus = !f.ShowingRemovedTab && f.StatusIndex > 0;
+        ConnectionStatus targetStatus = f.StatusIndex switch
+        {
+            1 => ConnectionStatus.Unmarked,
+            2 => ConnectionStatus.Keep,
+            3 => ConnectionStatus.Review,
+            4 => ConnectionStatus.Remove,
+            _ => ConnectionStatus.Unmarked
+        };
+        bool filterYear = f.YearIndex > 0;
+        bool filterUnassignedGroup = f.GroupIndex == 1;
+        bool filterNamedGroup = f.GroupIndex > 1;
+        bool filterNoLocation = f.LocationIndex == 1;
+        bool filterNamedLocation = f.LocationIndex > 1;
+        bool filterInteraction = f.InteractionIndex > 0;
         bool hasQuery = f.Query.Length > 0;
 
         bool fastAllActive = !f.ShowingRemovedTab && !filterStatus && !filterYear &&
@@ -956,7 +1109,7 @@ public partial class MainWindow : Window
             else
             {
                 if (st == ConnectionStatus.Removed) continue;
-                if (filterStatus && item.StatusLabel != f.Status) continue;
+                if (filterStatus && st != targetStatus) continue;
             }
 
             if (filterYear && item.ConnectedYear != f.Year) continue;
@@ -964,7 +1117,7 @@ public partial class MainWindow : Window
             if (filterNamedGroup && !item.Group.Equals(f.Group, StringComparison.OrdinalIgnoreCase)) continue;
             if (filterNoLocation && !string.IsNullOrWhiteSpace(item.Location)) continue;
             if (filterNamedLocation && !item.Location.Equals(f.Location, StringComparison.OrdinalIgnoreCase)) continue;
-            if (filterInteraction && !MatchesInteractionFilter(item, f.Interaction)) continue;
+            if (filterInteraction && !MatchesInteractionFilter(item, f.InteractionIndex)) continue;
             if (hasQuery && !MatchesQuery(item, f.Query)) continue;
 
             filtered.Add(item);
@@ -974,14 +1127,14 @@ public partial class MainWindow : Window
         return new FilterResult(filtered, active, removed, keep, review, remove);
     }
 
-    private static bool MatchesInteractionFilter(ConnectionItem item, string filter) => filter switch
+    private static bool MatchesInteractionFilter(ConnectionItem item, int filterIndex) => filterIndex switch
     {
-        "Etkileşim Var (Mesaj/Onay)" => item.HasInteraction,
-        "Mesajlaşılanlar" => item.MessageCount > 0,
-        "Onaylaşılanlar" => item.EndorsementCount > 0,
-        "Sıfır Etkileşim (Tanımadıklarım)" => !item.HasInteraction,
-        "Beni Ekleyenler" => item.InvitationDirection == "Beni Ekledi",
-        "Benim Eklediklerim" => item.InvitationDirection == "Ben Ekledim",
+        1 => item.HasInteraction,
+        2 => item.MessageCount > 0,
+        3 => item.EndorsementCount > 0,
+        4 => !item.HasInteraction,
+        5 => item.InvitationDirection == "Beni Ekledi",
+        6 => item.InvitationDirection == "Ben Ekledim",
         _ => true
     };
 
@@ -1035,11 +1188,11 @@ public partial class MainWindow : Window
         if (!ConsumeStatClick(sender)) return;
         _isInitializing = true;
         _showingRemovedTab = false;
-        CmbStatus.SelectedItem = "Tümü";
+        CmbStatus.SelectedIndex = 0;
         _isInitializing = false;
         ClearCheckedItems();
         _ = ApplyFiltersAndStatsAsync();
-        TxtStatusBar.Text = "Aktif bağlantılar filtrelendi.";
+        TxtStatusBar.Text = Loc.S("Aktif bağlantılar filtrelendi.", "Filtered active connections.");
     }
 
     private void StatRemoved_Click(object sender, MouseButtonEventArgs e)
@@ -1048,36 +1201,37 @@ public partial class MainWindow : Window
         _showingRemovedTab = true;
         ClearCheckedItems();
         _ = ApplyFiltersAndStatsAsync();
-        TxtStatusBar.Text = "Kaldırılan kişiler listeleniyor.";
+        TxtStatusBar.Text = Loc.S("Kaldırılan kişiler listeleniyor.", "Showing removed connections.");
     }
 
     private void StatKeep_Click(object sender, MouseButtonEventArgs e)
     {
         if (!ConsumeStatClick(sender)) return;
-        FilterByStatStatus("Kalsın");
+        FilterByStatStatus(2);
     }
 
     private void StatReview_Click(object sender, MouseButtonEventArgs e)
     {
         if (!ConsumeStatClick(sender)) return;
-        FilterByStatStatus("İncele");
+        FilterByStatStatus(3);
     }
 
     private void StatRemove_Click(object sender, MouseButtonEventArgs e)
     {
         if (!ConsumeStatClick(sender)) return;
-        FilterByStatStatus("Silinecek");
+        FilterByStatStatus(4);
     }
 
-    private void FilterByStatStatus(string statusLabel)
+    private void FilterByStatStatus(int statusIndex)
     {
         _isInitializing = true;
         _showingRemovedTab = false;
-        CmbStatus.SelectedItem = statusLabel;
+        CmbStatus.SelectedIndex = statusIndex;
         _isInitializing = false;
         ClearCheckedItems();
         _ = ApplyFiltersAndStatsAsync();
-        TxtStatusBar.Text = $"'{statusLabel}' durumundaki kişiler filtrelendi.";
+        string label = CmbStatus.SelectedItem as string ?? "";
+        TxtStatusBar.Text = Loc.F("'{0}' durumundaki kişiler filtrelendi.", "Filtered connections with status '{0}'.", label);
     }
 
     private void ChkSelectAll_Click(object sender, RoutedEventArgs e)
@@ -1108,8 +1262,8 @@ public partial class MainWindow : Window
         }
 
         TxtSelectedCount.Text = checkedCount > 0
-            ? $"İşaretli: {checkedCount:N0}"
-            : $"Seçili: {GridConnections.SelectedItems.Count:N0}";
+            ? Loc.F("İşaretli: {0:N0}", "Checked: {0:N0}", checkedCount)
+            : Loc.F("Seçili: {0:N0}", "Selected: {0:N0}", GridConnections.SelectedItems.Count);
 
         ChkSelectAll.IsChecked = _filteredItems.Count > 0 && checkedCount == _filteredItems.Count;
     }

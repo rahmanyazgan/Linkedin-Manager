@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Windows.Media;
+using LinkedInManager.Services;
 
 namespace LinkedInManager.Models;
 
@@ -137,11 +138,11 @@ public class ConnectionItem : INotifyPropertyChanged
 
     public string StatusLabel => Status switch
     {
-        ConnectionStatus.Keep => "Kalsın",
-        ConnectionStatus.Review => "İncele",
-        ConnectionStatus.Remove => "Silinecek",
-        ConnectionStatus.Removed => "Kaldırıldı",
-        _ => "İşaretsiz"
+        ConnectionStatus.Keep => Loc.S("Kalsın", "Keep"),
+        ConnectionStatus.Review => Loc.S("İncele", "Review"),
+        ConnectionStatus.Remove => Loc.S("Silinecek", "To Remove"),
+        ConnectionStatus.Removed => Loc.S("Kaldırıldı", "Removed"),
+        _ => Loc.S("İşaretsiz", "Unmarked")
     };
 
     public string Group
@@ -268,15 +269,29 @@ public class ConnectionItem : INotifyPropertyChanged
             ? _url.Trim().ToLowerInvariant()
             : $"row_{_index}_{_firstName}_{_lastName}";
 
+    public void RefreshLocalizedLabels()
+    {
+        _interactionSummary = null;
+        OnPropertyChanged(nameof(StatusLabel));
+        OnPropertyChanged(nameof(InteractionSummary));
+    }
+
     private string ComputeInteractionSummary()
     {
+        string inv = _invitationDirection switch
+        {
+            "Ben Ekledim" => Loc.S("Ben Ekledim", "Sent by Me"),
+            "Beni Ekledi" => Loc.S("Beni Ekledi", "Incoming"),
+            _ => _invitationDirection
+        };
+
         if (_messageCount == 0 && _endorsementCount == 0)
-            return string.IsNullOrEmpty(_invitationDirection) ? "—" : _invitationDirection;
+            return string.IsNullOrEmpty(inv) ? "—" : inv;
 
         var parts = new List<string>(3);
-        if (_messageCount > 0) parts.Add($"{_messageCount} msj");
-        if (_endorsementCount > 0) parts.Add($"{_endorsementCount} onay");
-        if (!string.IsNullOrEmpty(_invitationDirection)) parts.Add(_invitationDirection);
+        if (_messageCount > 0) parts.Add(Loc.F("{0} msj", "{0} msg", _messageCount));
+        if (_endorsementCount > 0) parts.Add(Loc.F("{0} onay", "{0} end.", _endorsementCount));
+        if (!string.IsNullOrEmpty(inv)) parts.Add(inv);
         return string.Join(" · ", parts);
     }
 
