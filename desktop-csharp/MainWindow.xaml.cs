@@ -59,18 +59,30 @@ public partial class MainWindow : Window
 
     private const string ClickPendingButtonJs = @"(() => {
         const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u0131/g, 'i').toLowerCase().trim();
-        const root = document.querySelector('main section') || document.querySelector('main') || document;
-        const buttons = Array.from(root.querySelectorAll('button, [role=""button""]'));
-        const btn = buttons.find(b => {
-            const aria = norm(b.getAttribute('aria-label'));
-            const txt = norm(b.innerText || b.textContent);
-            return txt === 'beklemede' || txt === 'pending' ||
-                   txt === 'geri al' || txt === 'geri cek' || txt === 'withdraw' ||
-                   aria.includes('beklemede') || aria.includes('pending') || aria.includes('withdraw') || aria.includes('geri al');
-        });
-        if (!btn) return 'not_found';
-        btn.click();
-        return 'clicked';
+        const roots = [document];
+        for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) roots.push(f.contentDocument); } catch (e) {} }
+        for (const r of roots) {
+            const scope = r.querySelector('main') || r.body || r;
+            const els = Array.from(scope.querySelectorAll('button, a, [role=""button""]'));
+            const btn = els.find(b => {
+                if (b.closest('.artdeco-modal, [role=""dialog""], [role=""alertdialog""], dialog')) return false;
+                const rect = b.getBoundingClientRect();
+                if (rect.width < 16 || rect.height < 16) return false;
+                const aria = norm(b.getAttribute('aria-label'));
+                const txt = norm(b.innerText || b.textContent);
+                const matchTxt = txt.length > 0 && txt.length <= 50 &&
+                    (/\bbeklemede\b|\bpending\b|^geri\s*al$|^geri\s*cek$|^withdraw$/.test(txt));
+                const matchAria = /bekleyen|beklemede|pending|withdraw|geri\s*al|geri\s*cek/.test(aria) &&
+                    !/iptal|cancel/.test(aria);
+                return matchTxt || matchAria;
+            });
+            if (btn) {
+                btn.scrollIntoView({ block: 'center' });
+                btn.click();
+                return 'clicked';
+            }
+        }
+        return 'not_found';
     })();";
 
     private const string SentPageUrl = "https://www.linkedin.com/mynetwork/invitation-manager/sent/";
@@ -147,13 +159,18 @@ public partial class MainWindow : Window
 
     private const string ConfirmWithdrawModalJs = "(() => {" + SentPageHelpersJs + @"
         for (const r of getRoots()) {
-            const modals = Array.from(r.querySelectorAll('.artdeco-modal, [role=""dialog""], [role=""alertdialog""], dialog'));
+            const modals = Array.from(r.querySelectorAll('.artdeco-modal, [role=""dialog""], [role=""alertdialog""], dialog, [data-test-modal]'));
             for (const modal of modals) {
-                const btns = Array.from(modal.querySelectorAll('button, [role=""button""]'));
+                const btns = Array.from(modal.querySelectorAll('button, a, [role=""button""]')).filter(b => {
+                    const rect = b.getBoundingClientRect();
+                    return rect.width > 10 && rect.height > 10;
+                });
                 const confirmBtn = btns.find(b => {
                     const t = normTxt(b.innerText || b.textContent);
-                    return ((t.includes('geri al') || t.includes('geri cek')) && !t.includes('iptal')) ||
-                           (t.includes('withdraw') && !t.includes('cancel'));
+                    const a = normTxt(b.getAttribute('aria-label'));
+                    const s = t + ' ' + a;
+                    return ((s.includes('geri al') || s.includes('geri cek')) && !t.includes('iptal')) ||
+                           (s.includes('withdraw') && !t.includes('cancel'));
                 });
                 if (confirmBtn) { confirmBtn.click(); return 'confirmed'; }
             }
@@ -1755,14 +1772,14 @@ public partial class MainWindow : Window
                 return (false, Loc.S("Gönderilenler sayfasında kişi bulunamadı ve profil URL'si eksik.", "Invitation not found on Sent page and profile URL is missing."));
             }
 
-            await Task.Delay(800, token);
+            await Task.Delay(900, token);
             string modalRes = await ExecJsAsync(ConfirmWithdrawModalJs);
             if (modalRes != "confirmed")
             {
-                await Task.Delay(600, token);
+                await Task.Delay(800, token);
                 modalRes = await ExecJsAsync(ConfirmWithdrawModalJs);
             }
-            if (modalRes == "no_confirm_btn")
+            if (modalRes != "confirmed")
                 return (false, Loc.S("Onay penceresinde 'Geri al / Withdraw' butonu bulunamadı.", "'Withdraw' confirm button not found in modal."));
 
             inv.Status = InvitationStatus.Withdrawn;
@@ -1810,6 +1827,8 @@ public partial class MainWindow : Window
         var token = _withdrawQueueCts.Token;
         BtnWithdrawQueue.Content = Loc.S("İptali Durdur", "Stop Withdraw");
 
+        int okCount = 0, failCount = 0;
+        string lastErr = "";
         try
         {
             for (int i = 0; i < checkedInvs.Count; i++)
@@ -1817,11 +1836,19 @@ public partial class MainWindow : Window
                 if (token.IsCancellationRequested) break;
                 var inv = checkedInvs[i];
                 BtnWithdrawQueue.Content = Loc.F("İptali Durdur ({0}/{1})", "Stop Withdraw ({0}/{1})", i + 1, checkedInvs.Count);
-                var (ok, _) = await WithdrawInvitationInWebViewAsync(inv, token);
-                if (ok) inv.IsSelected = false;
+                var (ok, msg) = await WithdrawInvitationInWebViewAsync(inv, token);
+                if (ok) { okCount++; inv.IsSelected = false; }
+                else { failCount++; lastErr = $"{inv.PersonName}: {msg}"; }
                 ApplyInvitationsFilter();
                 if (i + 1 < checkedInvs.Count && !token.IsCancellationRequested)
                     await Task.Delay(Random.Shared.Next(delayMin * 1000, delayMax * 1000 + 1), token);
+            }
+            if (failCount > 0)
+            {
+                MessageBox.Show(
+                    Loc.F("{0} davetiye geri alındı, {1} başarısız.\nSon hata: {2}", "{0} withdrawn, {1} failed.\nLast error: {2}", okCount, failCount, lastErr),
+                    Loc.S("İptal Kuyruğu Tamamlandı", "Withdraw Queue Finished"),
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
         catch (OperationCanceledException) { }

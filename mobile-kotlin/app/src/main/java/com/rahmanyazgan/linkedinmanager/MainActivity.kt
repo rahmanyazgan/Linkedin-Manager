@@ -293,13 +293,13 @@ private fun TabletRootScreen(vm: MainViewModel) {
             }
             if (!clicked) return false
         }
-        delay(800)
+        delay(900)
         var modalRes = evalJsSuspend(wv, LinkedInJs.CONFIRM_WITHDRAW_MODAL)
         if (modalRes != "confirmed") {
-            delay(600)
+            delay(800)
             modalRes = evalJsSuspend(wv, LinkedInJs.CONFIRM_WITHDRAW_MODAL)
         }
-        if (modalRes == "no_confirm_btn") return false
+        if (modalRes != "confirmed") return false
         vm.markInvitationWithdrawn(inv.key)
         return true
     }

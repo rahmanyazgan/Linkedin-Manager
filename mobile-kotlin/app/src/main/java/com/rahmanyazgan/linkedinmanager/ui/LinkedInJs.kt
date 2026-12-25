@@ -6,18 +6,30 @@ object LinkedInJs {
     const val CLICK_PENDING = """
         (() => {
             const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u0131/g, 'i').toLowerCase().trim();
-            const root = document.querySelector('main section') || document.querySelector('main') || document;
-            const buttons = Array.from(root.querySelectorAll('button, [role="button"]'));
-            const btn = buttons.find(b => {
-                const aria = norm(b.getAttribute('aria-label'));
-                const txt = norm(b.innerText || b.textContent);
-                return txt === 'beklemede' || txt === 'pending' ||
-                       txt === 'geri al' || txt === 'geri cek' || txt === 'withdraw' ||
-                       aria.includes('beklemede') || aria.includes('pending') || aria.includes('withdraw') || aria.includes('geri al');
-            });
-            if (!btn) return 'not_found';
-            btn.click();
-            return 'clicked';
+            const roots = [document];
+            for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) roots.push(f.contentDocument); } catch (e) {} }
+            for (const r of roots) {
+                const scope = r.querySelector('main') || r.body || r;
+                const els = Array.from(scope.querySelectorAll('button, a, [role="button"]'));
+                const btn = els.find(b => {
+                    if (b.closest('.artdeco-modal, [role="dialog"], [role="alertdialog"], dialog')) return false;
+                    const rect = b.getBoundingClientRect();
+                    if (rect.width < 16 || rect.height < 16) return false;
+                    const aria = norm(b.getAttribute('aria-label'));
+                    const txt = norm(b.innerText || b.textContent);
+                    const matchTxt = txt.length > 0 && txt.length <= 50 &&
+                        (/\bbeklemede\b|\bpending\b|^geri\s*al${'$'}|^geri\s*cek${'$'}|^withdraw${'$'}/.test(txt));
+                    const matchAria = /bekleyen|beklemede|pending|withdraw|geri\s*al|geri\s*cek/.test(aria) &&
+                        !/iptal|cancel/.test(aria);
+                    return matchTxt || matchAria;
+                });
+                if (btn) {
+                    btn.scrollIntoView({ block: 'center' });
+                    btn.click();
+                    return 'clicked';
+                }
+            }
+            return 'not_found';
         })();
     """
 
@@ -94,13 +106,18 @@ object LinkedInJs {
 
     const val CONFIRM_WITHDRAW_MODAL = "(() => {" + SENT_PAGE_HELPERS + """
         for (const r of getRoots()) {
-            const modals = Array.from(r.querySelectorAll('.artdeco-modal, [role="dialog"], [role="alertdialog"], dialog'));
+            const modals = Array.from(r.querySelectorAll('.artdeco-modal, [role="dialog"], [role="alertdialog"], dialog, [data-test-modal]'));
             for (const modal of modals) {
-                const btns = Array.from(modal.querySelectorAll('button, [role="button"]'));
+                const btns = Array.from(modal.querySelectorAll('button, a, [role="button"]')).filter(b => {
+                    const rect = b.getBoundingClientRect();
+                    return rect.width > 10 && rect.height > 10;
+                });
                 const confirmBtn = btns.find(b => {
                     const t = normTxt(b.innerText || b.textContent);
-                    return ((t.includes('geri al') || t.includes('geri cek')) && !t.includes('iptal')) ||
-                           (t.includes('withdraw') && !t.includes('cancel'));
+                    const a = normTxt(b.getAttribute('aria-label'));
+                    const s = t + ' ' + a;
+                    return ((s.includes('geri al') || s.includes('geri cek')) && !t.includes('iptal')) ||
+                           (s.includes('withdraw') && !t.includes('cancel'));
                 });
                 if (confirmBtn) { confirmBtn.click(); return 'confirmed'; }
             }
