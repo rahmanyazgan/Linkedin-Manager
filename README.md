@@ -51,7 +51,7 @@ dotnet build .\LinkedInManager\LinkedInManager.csproj -c Release
 
 ```powershell
 cd mobile-kotlin
-.\apk_yap.ps1
+.\build_apk.ps1
 # Çıktı: mobile-kotlin\com.rahmanyazgan.linkedinmanager.apk
 ```
 

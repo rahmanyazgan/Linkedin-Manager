@@ -9,6 +9,6 @@ Android tabletler (`smallestScreenWidthDp >= 600`, yatay geniş ekran) için gel
 ## Release APK Derleme
 
 ```powershell
-.\apk_yap.ps1
+.\build_apk.ps1
 ```
-veya `apk_yap.bat` dosyasına çift tıklayın. Çıktı doğrudan `mobile-kotlin\com.rahmanyazgan.linkedinmanager.apk` olarak üretilir.
+veya `build_apk.bat` dosyasına çift tıklayın. Çıktı doğrudan `mobile-kotlin\com.rahmanyazgan.linkedinmanager.apk` olarak üretilir.
