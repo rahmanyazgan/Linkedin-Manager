@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
 using LinkedInManager.Models;
 
@@ -376,12 +377,93 @@ public static class CsvService
     private static string GetCol(List<string> cols, int index) =>
         index >= 0 && index < cols.Count ? cols[index].Trim() : "";
 
+    public static List<InvitationItem> ParseInvitationsFromFile(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return new List<InvitationItem>();
+
+        string text;
+        if (filePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            using var archive = ZipFile.OpenRead(filePath);
+            var entry = archive.Entries.FirstOrDefault(e =>
+                e.Name.Equals("Invitations.csv", StringComparison.OrdinalIgnoreCase));
+            if (entry == null) return new List<InvitationItem>();
+            using var reader = new StreamReader(entry.Open(), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            text = reader.ReadToEnd();
+        }
+        else
+        {
+            text = File.ReadAllText(filePath, Encoding.UTF8);
+        }
+
+        var rows = ReadCsvRecordsFromText(text);
+        if (rows.Count <= 1) return new List<InvitationItem>();
+
+        var headers = rows[0];
+        int colFrom = FindCol(headers, "From");
+        int colTo = FindCol(headers, "To");
+        int colSentAt = FindCol(headers, "Sent At");
+        int colMsg = FindCol(headers, "Message");
+        int colDir = FindCol(headers, "Direction");
+        int colInviter = FindCol(headers, "inviterProfileUrl");
+        int colInvitee = FindCol(headers, "inviteeProfileUrl");
+
+        var byKey = new Dictionary<string, InvitationItem>(StringComparer.Ordinal);
+        for (int i = 1; i < rows.Count; i++)
+        {
+            var r = rows[i];
+            string dir = GetCol(r, colDir).ToUpperInvariant();
+            if (dir != "OUTGOING" && dir != "INCOMING") continue;
+
+            string person = dir == "OUTGOING" ? GetCol(r, colTo) : GetCol(r, colFrom);
+            string url = dir == "OUTGOING" ? GetCol(r, colInvitee) : GetCol(r, colInviter);
+            string sentAt = GetCol(r, colSentAt);
+            string msg = GetCol(r, colMsg);
+
+            if (string.IsNullOrWhiteSpace(person) && string.IsNullOrWhiteSpace(url)) continue;
+
+            string slug = NormalizeProfileSlug(url);
+            string key = $"{dir}:{(string.IsNullOrEmpty(slug) ? $"{person.ToLowerInvariant()}_{sentAt}" : slug)}";
+            long ticks = TryParseInvitationTicks(sentAt);
+
+            var item = new InvitationItem
+            {
+                Key = key,
+                Direction = dir,
+                PersonName = person,
+                ProfileUrl = url,
+                SentAtRaw = sentAt,
+                SentTicks = ticks,
+                Message = msg
+            };
+
+            if (!byKey.TryGetValue(key, out var existing) || ticks >= existing.SentTicks)
+                byKey[key] = item;
+        }
+
+        return byKey.Values.OrderByDescending(x => x.SentTicks).ToList();
+    }
+
+    private static long TryParseInvitationTicks(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return 0;
+        string[] formats = ["M/d/yy, h:mm tt", "MM/dd/yy, hh:mm tt", "M/d/yyyy, h:mm tt", "yyyy-MM-dd HH:mm:ss"];
+        if (DateTime.TryParseExact(raw.Trim(), formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt) ||
+            DateTime.TryParse(raw.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
+            return dt.Ticks;
+        return 0;
+    }
+
     private static List<List<string>> ReadCsvRecords(string path)
     {
-        var records = new List<List<string>>();
-        if (!File.Exists(path)) return records;
+        if (!File.Exists(path)) return new List<List<string>>();
+        return ReadCsvRecordsFromText(File.ReadAllText(path, Encoding.UTF8));
+    }
 
-        string text = File.ReadAllText(path, Encoding.UTF8);
+    private static List<List<string>> ReadCsvRecordsFromText(string text)
+    {
+        var records = new List<List<string>>();
         if (text.Length > 0 && text[0] == '\uFEFF')
             text = text[1..];
 

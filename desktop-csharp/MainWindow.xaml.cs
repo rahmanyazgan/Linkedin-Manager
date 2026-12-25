@@ -36,6 +36,8 @@ public partial class MainWindow : Window
 
     private List<ConnectionItem> _allItems = new();
     private List<ConnectionItem> _filteredItems = new();
+    private List<InvitationItem> _allInvitations = new();
+    private List<InvitationItem> _filteredInvitations = new();
     private DatabaseService? _db;
     private string _dataDir = "";
     private string _webProfileDir = "";
@@ -44,12 +46,44 @@ public partial class MainWindow : Window
     private bool _avatarIndexReady;
     private bool _webReady;
     private bool _showingRemovedTab;
+    private bool _showingInvitationsTab;
     private object? _pressedStatCard;
     private ConnectionItem? _activePreviewItem;
+    private InvitationItem? _activeInvitation;
     private CancellationTokenSource? _filterCts;
     private CancellationTokenSource? _lazyScanCts;
     private CancellationTokenSource? _removeQueueCts;
+    private CancellationTokenSource? _withdrawQueueCts;
     private TaskCompletionSource<bool>? _navTcs;
+
+    private const string ClickPendingButtonJs = @"(() => {
+        const root = document.querySelector('main section') || document.querySelector('main') || document;
+        const buttons = Array.from(root.querySelectorAll('button'));
+        const btn = buttons.find(b => {
+            const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+            const txt = (b.innerText || '').trim().toLowerCase();
+            return txt === 'beklemede' || txt === 'pending' ||
+                   txt === 'geri al' || txt === 'withdraw' ||
+                   aria.includes('beklemede') || aria.includes('pending') || aria.includes('withdraw');
+        });
+        if (!btn) return 'not_found';
+        btn.click();
+        return 'clicked';
+    })();";
+
+    private const string ConfirmWithdrawModalJs = @"(() => {
+        const modal = document.querySelector('.artdeco-modal, [role=""dialog""]');
+        if (!modal) return 'no_modal';
+        const btns = Array.from(modal.querySelectorAll('button'));
+        const confirmBtn = btns.find(b => {
+            const txt = (b.innerText || '').trim().toLowerCase();
+            return (txt.includes('geri al') && !txt.includes('iptal')) ||
+                   (txt.includes('withdraw') && !txt.includes('cancel'));
+        });
+        if (!confirmBtn) return 'no_confirm_btn';
+        confirmBtn.click();
+        return 'confirmed';
+    })();";
 
     private readonly record struct FilterSnapshot(
         bool ShowingRemovedTab,
@@ -233,7 +267,8 @@ public partial class MainWindow : Window
         _searchDebounceTimer.Tick += (_, _) =>
         {
             _searchDebounceTimer.Stop();
-            _ = ApplyFiltersAndStatsAsync();
+            if (_showingInvitationsTab) ApplyInvitationsFilter();
+            else _ = ApplyFiltersAndStatsAsync();
         };
 
         Loaded += MainWindow_Loaded;
@@ -285,6 +320,7 @@ public partial class MainWindow : Window
 
         MenuFile.Header = Loc.S("Dosya", "File");
         MenuImportCsv.Header = Loc.S("CSV İçe Aktar...", "Import CSV...");
+        MenuImportInvitations.Header = Loc.S("Davetiyeleri İçe Aktar (ZIP / CSV)...", "Import Invitations (ZIP / CSV)...");
         MenuExportCsv.Header = Loc.S("CSV Dışa Aktar...", "Export CSV...");
         MenuBackupDb.Header = Loc.S("DB Yedekle...", "Backup DB...");
         MenuExit.Header = Loc.S("Çıkış", "Exit");
@@ -373,7 +409,31 @@ public partial class MainWindow : Window
         LblPreviewHeader.Text = Loc.S("LinkedIn Canlı Önizleme", "LinkedIn Live Preview");
         BtnWebHome.Content = Loc.S("Ana Sayfa", "Home");
         BtnExtractNow.Content = Loc.S("Fotoyu Çek", "Fetch Photo");
-        BtnRemoveSingle.Content = Loc.S("Bu Kişiyi Kaldır", "Remove Connection");
+        BtnRemoveSingle.Content = _showingInvitationsTab
+            ? Loc.S("Davetiyeyi Geri Al", "Withdraw Invite")
+            : Loc.S("Bu Kişiyi Kaldır", "Remove Connection");
+
+        BtnImportInvitations.Content = Loc.S("ZIP / CSV İçe Aktar", "Import ZIP / CSV");
+        BtnOpenSentPage.Content = Loc.S("Gönderilenler Sayfası", "Sent Invitations Page");
+        BtnWithdrawQueue.Content = _withdrawQueueCts != null
+            ? Loc.S("İptali Durdur", "Stop Withdraw")
+            : Loc.S("Seçilenleri İptal Et", "Withdraw Selected");
+        ColInvName.Header = Loc.S("Ad Soyad", "Full Name");
+        ColInvDirection.Header = Loc.S("Yön", "Direction");
+        ColInvDate.Header = Loc.S("Gönderim Tarihi", "Sent At");
+        ColInvStatus.Header = Loc.S("Durum", "Status");
+        ColInvMessage.Header = Loc.S("Mesaj", "Message");
+
+        int prevInvFilter = Math.Max(0, CmbInvFilter.SelectedIndex);
+        CmbInvFilter.ItemsSource = new[]
+        {
+            Loc.S("Bekleyen Gönderilenler", "Pending Sent"),
+            Loc.S("Tüm Gönderilenler", "All Sent"),
+            Loc.S("Alınan Davetiyeler", "Received"),
+            Loc.S("İptal Edilenler", "Withdrawn"),
+            Loc.S("Tümü", "All")
+        };
+        CmbInvFilter.SelectedIndex = Math.Min(prevInvFilter, 4);
 
         InitStaticFilters();
         RelabelDynamicCombo(CmbYear, Loc.S("Tüm Yıllar", "All Years"), null);
@@ -382,10 +442,13 @@ public partial class MainWindow : Window
 
         BtnTabActive.Content = Loc.F("Aktif Bağlantılar ({0})", "Active Connections ({0})", StatActive.Text);
         BtnTabRemoved.Content = Loc.F("Kaldırılanlar ({0})", "Removed ({0})", StatRemoved.Text);
+        UpdateInvitationsTabLabel();
         UpdateSelectionCount();
 
         foreach (var item in _allItems)
             item.RefreshLocalizedLabels();
+        foreach (var inv in _allInvitations)
+            inv.RefreshLocalizedLabels();
 
         _isInitializing = prevInit;
     }
@@ -454,12 +517,14 @@ public partial class MainWindow : Window
             _avatarIndexReady = true;
 
             await LoadFromDatabaseAsync(ct, resetFilters: true);
+            await LoadInvitationsFromDbAsync(ct);
 
             string? interactionFolder = await Task.Run(() => FindInteractionCsvFolder(_dataDir), ct);
             if (interactionFolder != null)
             {
                 var (matched, msgs, endorsements, invites) = await _db.ImportInteractionsFromFolderAsync(interactionFolder, ct);
                 await LoadFromDatabaseAsync(ct, resetFilters: true);
+            await LoadInvitationsFromDbAsync(ct);
                 startupMsg = $"Etkileşim verileri aktarıldı: {matched:N0} kişi eşleşti ({msgs:N0} mesaj, {endorsements:N0} onay, {invites:N0} davet).";
             }
 
@@ -1145,19 +1210,34 @@ public partial class MainWindow : Window
 
     private void UpdateTabStyles()
     {
-        BtnTabActive.Background = _showingRemovedTab ? IdleTabBgBrush : ActiveTabBrush;
-        BtnTabActive.Foreground = _showingRemovedTab ? IdleTabFgBrush : Brushes.White;
+        bool onActive = !_showingRemovedTab && !_showingInvitationsTab;
+        BtnTabActive.Background = onActive ? ActiveTabBrush : IdleTabBgBrush;
+        BtnTabActive.Foreground = onActive ? Brushes.White : IdleTabFgBrush;
 
         BtnTabRemoved.Background = _showingRemovedTab ? RemovedTabBrush : IdleTabBgBrush;
         BtnTabRemoved.Foreground = _showingRemovedTab ? Brushes.White : IdleTabFgBrush;
 
+        BtnTabInvitations.Background = _showingInvitationsTab ? FreezeBrush("#0F766E") : IdleTabBgBrush;
+        BtnTabInvitations.Foreground = _showingInvitationsTab ? Brushes.White : IdleTabFgBrush;
+
+        PanelConnBulk1.Visibility = _showingInvitationsTab ? Visibility.Collapsed : Visibility.Visible;
+        PanelConnBulk2.Visibility = _showingInvitationsTab ? Visibility.Collapsed : Visibility.Visible;
+        GridConnections.Visibility = _showingInvitationsTab ? Visibility.Collapsed : Visibility.Visible;
+
+        PanelInvToolbar.Visibility = _showingInvitationsTab ? Visibility.Visible : Visibility.Collapsed;
+        GridInvitations.Visibility = _showingInvitationsTab ? Visibility.Visible : Visibility.Collapsed;
+
         ColRemovedAt.Visibility = _showingRemovedTab ? Visibility.Visible : Visibility.Collapsed;
         BtnRestoreActive.Visibility = _showingRemovedTab ? Visibility.Visible : Visibility.Collapsed;
+        BtnRemoveSingle.Content = _showingInvitationsTab
+            ? Loc.S("Davetiyeyi Geri Al", "Withdraw Invite")
+            : Loc.S("Bu Kişiyi Kaldır", "Remove Connection");
     }
 
     private void BtnTabActive_Click(object sender, RoutedEventArgs e)
     {
         _showingRemovedTab = false;
+        _showingInvitationsTab = false;
         ClearCheckedItems();
         _ = ApplyFiltersAndStatsAsync();
     }
@@ -1165,8 +1245,227 @@ public partial class MainWindow : Window
     private void BtnTabRemoved_Click(object sender, RoutedEventArgs e)
     {
         _showingRemovedTab = true;
+        _showingInvitationsTab = false;
         ClearCheckedItems();
         _ = ApplyFiltersAndStatsAsync();
+    }
+
+    private void BtnTabInvitations_Click(object sender, RoutedEventArgs e)
+    {
+        _showingRemovedTab = false;
+        _showingInvitationsTab = true;
+        UpdateTabStyles();
+        ApplyInvitationsFilter();
+    }
+
+    private async Task LoadInvitationsFromDbAsync(CancellationToken ct)
+    {
+        if (_db == null) return;
+        _allInvitations = await _db.LoadInvitationsAsync(ct);
+        UpdateInvitationsTabLabel();
+        if (_showingInvitationsTab) ApplyInvitationsFilter();
+    }
+
+    private void UpdateInvitationsTabLabel()
+    {
+        int pendingSent = _allInvitations.Count(x => x.IsOutgoing && !x.IsConnected && x.Status == InvitationStatus.Pending);
+        BtnTabInvitations.Content = Loc.F("Davetiyeler ({0:N0})", "Invitations ({0:N0})", pendingSent);
+    }
+
+    private void ApplyInvitationsFilter()
+    {
+        int mode = Math.Max(0, CmbInvFilter.SelectedIndex);
+        string q = TxtSearch.Text.Trim();
+        IEnumerable<InvitationItem> seq = _allInvitations;
+        seq = mode switch
+        {
+            0 => seq.Where(x => x.IsOutgoing && !x.IsConnected && x.Status == InvitationStatus.Pending),
+            1 => seq.Where(x => x.IsOutgoing),
+            2 => seq.Where(x => !x.IsOutgoing),
+            3 => seq.Where(x => x.Status == InvitationStatus.Withdrawn),
+            _ => seq
+        };
+        if (q.Length > 0)
+        {
+            seq = seq.Where(x =>
+                x.PersonName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                x.Message.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                x.SentAtRaw.Contains(q, StringComparison.OrdinalIgnoreCase));
+        }
+
+        _filteredInvitations = seq.ToList();
+        GridInvitations.ItemsSource = _filteredInvitations;
+        StatFiltered.Text = _filteredInvitations.Count.ToString("N0");
+        ChkInvSelectAll.IsChecked = false;
+    }
+
+    private void CmbInvFilter_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isInitializing || !_showingInvitationsTab) return;
+        ApplyInvitationsFilter();
+    }
+
+    private void ChkInvSelectAll_Click(object sender, RoutedEventArgs e)
+    {
+        bool check = ChkInvSelectAll.IsChecked == true;
+        foreach (var inv in _filteredInvitations) inv.IsSelected = check;
+    }
+
+    private void GridInvitations_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_withdrawQueueCts != null) return;
+        if (GridInvitations.SelectedItem is InvitationItem inv)
+        {
+            _activeInvitation = inv;
+            if (ChkAutoPreview.IsChecked == true && !string.IsNullOrWhiteSpace(inv.ProfileUrl) &&
+                _webReady && LinkedInWebView.CoreWebView2 != null)
+            {
+                _activePreviewItem = null;
+                LinkedInWebView.CoreWebView2.Navigate(inv.ProfileUrl);
+            }
+        }
+    }
+
+    private async void BtnImportInvitations_Click(object sender, RoutedEventArgs e)
+    {
+        if (_db == null) return;
+        string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        var dlg = new OpenFileDialog
+        {
+            Filter = Loc.S(
+                "LinkedIn Export ZIP veya Invitations CSV (*.zip;*.csv)|*.zip;*.csv|Tüm Dosyalar (*.*)|*.*",
+                "LinkedIn Export ZIP or Invitations CSV (*.zip;*.csv)|*.zip;*.csv|All Files (*.*)|*.*"),
+            Title = Loc.S("Davetiyeleri İçe Aktar (ZIP / Invitations.csv)", "Import Invitations (ZIP / Invitations.csv)"),
+            InitialDirectory = Directory.Exists(downloads) ? downloads : _dataDir
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        try
+        {
+            var (added, updated) = await _db.ImportInvitationsAsync(dlg.FileName, _closingCts.Token);
+            await LoadInvitationsFromDbAsync(_closingCts.Token);
+            _showingRemovedTab = false;
+            _showingInvitationsTab = true;
+            UpdateTabStyles();
+            ApplyInvitationsFilter();
+            MessageBox.Show(
+                Loc.F("{0:N0} yeni davetiye eklendi, {1:N0} mevcut kayıt güncellendi.", "{0:N0} new invitations imported, {1:N0} updated.", added, updated),
+                Loc.S("Davetiyeler İçe Aktarıldı", "Invitations Imported"),
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            LogError("Davetiye içe aktarma hatası", ex);
+            MessageBox.Show(ex.Message, Loc.S("Hata", "Error"), MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void BtnOpenSentPage_Click(object sender, RoutedEventArgs e)
+    {
+        const string sentUrl = "https://www.linkedin.com/mynetwork/invitation-manager/sent/";
+        if (_webReady && LinkedInWebView.CoreWebView2 != null)
+        {
+            _activePreviewItem = null;
+            LinkedInWebView.CoreWebView2.Navigate(sentUrl);
+        }
+        else
+        {
+            OpenUrl(sentUrl);
+        }
+    }
+
+    private async Task<(bool Success, string Message)> WithdrawInvitationInWebViewAsync(InvitationItem inv, CancellationToken token)
+    {
+        if (!_webReady || LinkedInWebView.CoreWebView2 == null)
+            return (false, Loc.S("WebView2 hazır değil.", "WebView2 is not ready."));
+        if (string.IsNullOrWhiteSpace(inv.ProfileUrl))
+            return (false, Loc.S("Profil URL'si eksik.", "Profile URL is missing."));
+
+        try
+        {
+            _activePreviewItem = null;
+            _activeInvitation = inv;
+            await NavigateAndWaitAsync(inv.ProfileUrl, token);
+            await Task.Delay(2000, token);
+
+            string pendingRaw = await LinkedInWebView.CoreWebView2.ExecuteScriptAsync(ClickPendingButtonJs);
+            string pendingRes = JsonSerializer.Deserialize<string>(pendingRaw) ?? "";
+            if (pendingRes != "clicked")
+                return (false, Loc.S("'Beklemede / Pending' butonu bulunamadı (zaten geri alınmış veya kabul edilmiş olabilir).", "'Pending' button not found (already withdrawn or accepted)."));
+
+            await Task.Delay(700, token);
+            string modalRaw = await LinkedInWebView.CoreWebView2.ExecuteScriptAsync(ConfirmWithdrawModalJs);
+            string modalRes = JsonSerializer.Deserialize<string>(modalRaw) ?? "";
+            if (modalRes == "no_confirm_btn")
+                return (false, Loc.S("Onay penceresinde 'Geri al / Withdraw' butonu bulunamadı.", "'Withdraw' confirm button not found in modal."));
+
+            inv.Status = InvitationStatus.Withdrawn;
+            if (_db != null) await _db.UpdateInvitationStatusAsync([inv.Key], InvitationStatus.Withdrawn, token);
+            UpdateInvitationsTabLabel();
+            return (true, Loc.F("Davetiye geri alındı: {0}", "Invitation withdrawn: {0}", inv.PersonName));
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            LogError($"Davetiye geri alınamadı ({inv.PersonName})", ex, updateStatus: false);
+            return (false, ex.Message);
+        }
+    }
+
+    private async void BtnWithdrawQueue_Click(object sender, RoutedEventArgs e)
+    {
+        if (_withdrawQueueCts != null)
+        {
+            _withdrawQueueCts.Cancel();
+            return;
+        }
+
+        int maxBatch = ParseClampedInt(TxtQueueLimit, 25, 1, 100);
+        var checkedInvs = _filteredInvitations.Where(x => x.IsSelected && x.IsOutgoing && x.Status == InvitationStatus.Pending).Take(maxBatch).ToList();
+        if (checkedInvs.Count == 0)
+            checkedInvs = GridInvitations.SelectedItems.OfType<InvitationItem>().Where(x => x.IsOutgoing && x.Status == InvitationStatus.Pending).Take(maxBatch).ToList();
+
+        if (checkedInvs.Count == 0)
+        {
+            MessageBox.Show(Loc.S("İptal edilecek bekleyen gönderilen davetiye seçin.", "Select pending sent invitations to withdraw."), Loc.S("Bilgi", "Info"), MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        int delayMin = ParseClampedInt(TxtDelayMin, 5, 2, 60);
+        int delayMax = ParseClampedInt(TxtDelayMax, 9, delayMin, 120);
+        var confirm = MessageBox.Show(
+            Loc.F("{0} davetiye sırayla geri alınacak ({1}-{2} sn bekleme). Devam edilsin mi?", "Withdraw {0} invitations sequentially ({1}-{2}s delay)?", checkedInvs.Count, delayMin, delayMax),
+            Loc.S("Davetiye İptal Onayı", "Confirm Withdraw"),
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        _withdrawQueueCts = CancellationTokenSource.CreateLinkedTokenSource(_closingCts.Token);
+        var token = _withdrawQueueCts.Token;
+        BtnWithdrawQueue.Content = Loc.S("İptali Durdur", "Stop Withdraw");
+
+        try
+        {
+            for (int i = 0; i < checkedInvs.Count; i++)
+            {
+                if (token.IsCancellationRequested) break;
+                var inv = checkedInvs[i];
+                await WithdrawInvitationInWebViewAsync(inv, token);
+                inv.IsSelected = false;
+                ApplyInvitationsFilter();
+                if (i + 1 < checkedInvs.Count && !token.IsCancellationRequested)
+                    await Task.Delay(Random.Shared.Next(delayMin * 1000, delayMax * 1000 + 1), token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            _withdrawQueueCts.Dispose();
+            _withdrawQueueCts = null;
+            BtnWithdrawQueue.Content = Loc.S("Seçilenleri İptal Et", "Withdraw Selected");
+        }
     }
 
     private void StatCard_MouseLeftButtonDown(object sender, MouseButtonEventArgs e) =>
@@ -1184,6 +1483,7 @@ public partial class MainWindow : Window
         if (!ConsumeStatClick(sender)) return;
         _isInitializing = true;
         _showingRemovedTab = false;
+        _showingInvitationsTab = false;
         CmbStatus.SelectedIndex = 0;
         _isInitializing = false;
         ClearCheckedItems();
@@ -1194,6 +1494,7 @@ public partial class MainWindow : Window
     {
         if (!ConsumeStatClick(sender)) return;
         _showingRemovedTab = true;
+        _showingInvitationsTab = false;
         ClearCheckedItems();
         _ = ApplyFiltersAndStatsAsync();
     }
@@ -1220,6 +1521,7 @@ public partial class MainWindow : Window
     {
         _isInitializing = true;
         _showingRemovedTab = false;
+        _showingInvitationsTab = false;
         CmbStatus.SelectedIndex = statusIndex;
         _isInitializing = false;
         ClearCheckedItems();
@@ -1559,8 +1861,32 @@ public partial class MainWindow : Window
 
     private async void BtnRemoveSingle_Click(object sender, RoutedEventArgs e)
     {
-        if (_removeQueueCts != null)
+        if (_removeQueueCts != null || _withdrawQueueCts != null) return;
+
+        if (_showingInvitationsTab)
         {
+            var inv = _activeInvitation ?? (GridInvitations.SelectedItem as InvitationItem);
+            if (inv == null || string.IsNullOrWhiteSpace(inv.ProfileUrl))
+            {
+                MessageBox.Show(Loc.S("Önce listeden bir davetiye seçin.", "Select an invitation first."), Loc.S("Bilgi", "Info"), MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            var cInv = MessageBox.Show(
+                Loc.F("{0} kişisine gönderilen davetiyeyi geri almak istiyor musunuz?", "Withdraw sent invitation to {0}?", inv.PersonName),
+                Loc.S("Davetiyeyi Geri Al", "Withdraw Invitation"),
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (cInv != MessageBoxResult.Yes) return;
+
+            BtnRemoveSingle.IsEnabled = false;
+            try
+            {
+                var (ok, msg) = await WithdrawInvitationInWebViewAsync(inv, _closingCts.Token);
+                ApplyInvitationsFilter();
+                if (!ok) MessageBox.Show(msg, Loc.S("Geri Alma Başarısız", "Withdraw Failed"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            catch (OperationCanceledException) { }
+            finally { BtnRemoveSingle.IsEnabled = true; }
             return;
         }
 

@@ -15,6 +15,7 @@
         <Menu DockPanel.Dock="Top" Background="White" BorderBrush="#E5E7EB" BorderThickness="0,0,0,1" Padding="4,2">
             <MenuItem x:Name="MenuFile" Header="Dosya">
                 <MenuItem x:Name="MenuImportCsv" Header="CSV İçe Aktar..." Click="BtnImportCsv_Click"/>
+                <MenuItem x:Name="MenuImportInvitations" Header="Davetiyeleri İçe Aktar (ZIP / CSV)..." Click="BtnImportInvitations_Click"/>
                 <MenuItem x:Name="MenuExportCsv" Header="CSV Dışa Aktar..." Click="BtnExportRemove_Click"/>
                 <MenuItem x:Name="MenuBackupDb" Header="DB Yedekle..." Click="BtnBackupDb_Click"/>
                 <Separator/>
@@ -176,15 +177,16 @@
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
-                    <!-- View Mode Switcher: Active vs Removed vs Permanent Delete (Equal Sized) -->
-                    <UniformGrid Grid.Row="0" Columns="3" Margin="0,0,0,8">
-                        <Button x:Name="BtnTabActive" Content="Aktif Bağlantılar" Click="BtnTabActive_Click" Background="#0A66C2" Height="32" Margin="0,0,6,0"/>
-                        <Button x:Name="BtnTabRemoved" Content="Kaldırılanlar (0)" Click="BtnTabRemoved_Click" Background="#E5E7EB" Foreground="#374151" Height="32" Margin="0,0,6,0"/>
+                    <!-- View Mode Switcher: Active vs Removed vs Invitations vs Permanent Delete -->
+                    <UniformGrid Grid.Row="0" Columns="4" Margin="0,0,0,8">
+                        <Button x:Name="BtnTabActive" Content="Aktif Bağlantılar" Click="BtnTabActive_Click" Background="#0A66C2" Height="32" Margin="0,0,5,0"/>
+                        <Button x:Name="BtnTabRemoved" Content="Kaldırılanlar (0)" Click="BtnTabRemoved_Click" Background="#E5E7EB" Foreground="#374151" Height="32" Margin="0,0,5,0"/>
+                        <Button x:Name="BtnTabInvitations" Content="Davetiyeler (0)" Click="BtnTabInvitations_Click" Background="#E5E7EB" Foreground="#374151" Height="32" Margin="0,0,5,0"/>
                         <Button x:Name="BtnDeletePermanent" Content="DB'den Tamamen Sil" Click="BtnDeletePermanent_Click" Background="#374151" Height="32" Margin="0"/>
                     </UniformGrid>
 
-                    <!-- Bulk Status Actions -->
-                    <DockPanel Grid.Row="1" Margin="0,0,0,6">
+                    <!-- Bulk Status Actions (Connections) -->
+                    <DockPanel x:Name="PanelConnBulk1" Grid.Row="1" Margin="0,0,0,6">
                         <TextBlock x:Name="TxtSelectedCount" Text="Seçili: 0" Foreground="#0A66C2" FontWeight="SemiBold" FontSize="12"
                                    VerticalAlignment="Center" DockPanel.Dock="Right" Margin="8,0,2,0"/>
                         <WrapPanel VerticalAlignment="Center">
@@ -198,8 +200,8 @@
                         </WrapPanel>
                     </DockPanel>
 
-                    <!-- Bulk Group & Note Assignment -->
-                    <WrapPanel Grid.Row="2" Margin="0,0,0,8" VerticalAlignment="Center">
+                    <!-- Bulk Group & Note Assignment (Connections) -->
+                    <WrapPanel x:Name="PanelConnBulk2" Grid.Row="2" Margin="0,0,0,8" VerticalAlignment="Center">
                         <TextBlock x:Name="LblAssignGroup" Text="Grup:" VerticalAlignment="Center" Margin="0,0,5,0"/>
                         <ComboBox x:Name="CmbAssignGroup" Width="135" Height="26" IsEditable="True" Margin="0,0,4,0"/>
                         <Button x:Name="BtnAssignGroup" Content="Gruba Ata" Click="BtnAssignGroup_Click" Background="#4F46E5"/>
@@ -207,6 +209,14 @@
                         <TextBlock x:Name="LblAssignNote" Text="Not:" VerticalAlignment="Center" Margin="10,0,5,0"/>
                         <TextBox x:Name="TxtAssignNote" Width="145" Height="26" Padding="5,3" Margin="0,0,4,0"/>
                         <Button x:Name="BtnAssignNote" Content="Not Ekle" Click="BtnAssignNote_Click" Background="#4B5563"/>
+                    </WrapPanel>
+
+                    <!-- Invitations Toolbar (visible on Invitations tab) -->
+                    <WrapPanel x:Name="PanelInvToolbar" Grid.Row="1" Grid.RowSpan="2" Margin="0,0,0,8" VerticalAlignment="Center" Visibility="Collapsed">
+                        <Button x:Name="BtnImportInvitations" Content="ZIP / CSV İçe Aktar" Click="BtnImportInvitations_Click" Background="#0F766E" Height="30" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="CmbInvFilter" Width="185" Height="30" SelectionChanged="CmbInvFilter_Changed" Margin="0,0,6,0"/>
+                        <Button x:Name="BtnOpenSentPage" Content="Gönderilenler Sayfası" Click="BtnOpenSentPage_Click" Background="#0073B1" Height="30" Margin="0,0,6,0"/>
+                        <Button x:Name="BtnWithdrawQueue" Content="Seçilenleri İptal Et" Click="BtnWithdrawQueue_Click" Background="#DC2626" Height="30"/>
                     </WrapPanel>
 
                     <!-- Virtualized DataGrid with Lazy Avatar Column -->
@@ -306,6 +316,41 @@
                             <DataGridTextColumn x:Name="ColRemovedAt" Header="Kaldırılma" Binding="{Binding RemovedAt}" Width="115" Visibility="Collapsed"/>
                             <DataGridTextColumn x:Name="ColGroup" Header="Grup" Binding="{Binding Group}" Width="95"/>
                             <DataGridTextColumn x:Name="ColNote" Header="Not" Binding="{Binding Note}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <!-- Invitations DataGrid (visible on Invitations tab) -->
+                    <DataGrid Grid.Row="3"
+                              x:Name="GridInvitations"
+                              Visibility="Collapsed"
+                              AutoGenerateColumns="False"
+                              IsReadOnly="True"
+                              SelectionMode="Extended"
+                              EnableRowVirtualization="True"
+                              ScrollViewer.CanContentScroll="True"
+                              VirtualizingPanel.IsVirtualizing="True"
+                              VirtualizingPanel.VirtualizationMode="Recycling"
+                              GridLinesVisibility="Horizontal"
+                              HorizontalGridLinesBrush="#E5E7EB"
+                              AlternatingRowBackground="#F9FAFB"
+                              RowHeight="38"
+                              SelectionChanged="GridInvitations_SelectionChanged">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Width="38" CanUserResize="False" CanUserSort="False">
+                                <DataGridTemplateColumn.Header>
+                                    <CheckBox x:Name="ChkInvSelectAll" HorizontalAlignment="Center" VerticalAlignment="Center" Click="ChkInvSelectAll_Click"/>
+                                </DataGridTemplateColumn.Header>
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn x:Name="ColInvName" Header="Ad Soyad" Binding="{Binding PersonName}" Width="180"/>
+                            <DataGridTextColumn x:Name="ColInvDirection" Header="Yön" Binding="{Binding DirectionLabel}" Width="95"/>
+                            <DataGridTextColumn x:Name="ColInvDate" Header="Gönderim Tarihi" Binding="{Binding SentAtRaw}" SortMemberPath="SentTicks" Width="135"/>
+                            <DataGridTextColumn x:Name="ColInvStatus" Header="Durum" Binding="{Binding StatusLabel}" Width="105"/>
+                            <DataGridTextColumn x:Name="ColInvMessage" Header="Mesaj" Binding="{Binding Message}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </Grid>

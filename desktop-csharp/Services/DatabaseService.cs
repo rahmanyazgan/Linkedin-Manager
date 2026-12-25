@@ -60,6 +60,17 @@ public class DatabaseService
                 InvitationDirection TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS IX_Connections_Status ON Connections(Status);
+            CREATE TABLE IF NOT EXISTS Invitations (
+                Key TEXT PRIMARY KEY,
+                Direction TEXT NOT NULL DEFAULT '',
+                PersonName TEXT NOT NULL DEFAULT '',
+                ProfileUrl TEXT NOT NULL DEFAULT '',
+                SentAtRaw TEXT NOT NULL DEFAULT '',
+                SentTicks INTEGER NOT NULL DEFAULT 0,
+                Message TEXT NOT NULL DEFAULT '',
+                Status INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS IX_Invitations_Direction ON Invitations(Direction);
         ";
         cmd.ExecuteNonQuery();
 
@@ -199,6 +210,134 @@ public class DatabaseService
         return keys.Count == 0
             ? Task.CompletedTask
             : RunWriteAsync(() => DeleteKeysCore(keys, ct), ct);
+    }
+
+    public Task<(int Added, int Updated)> ImportInvitationsAsync(string filePath, CancellationToken ct = default) =>
+        RunWriteAsync(() =>
+        {
+            var parsed = CsvService.ParseInvitationsFromFile(filePath);
+            if (parsed.Count == 0) return (0, 0);
+
+            int added = 0, updated = 0;
+            using var conn = OpenConnection();
+            using var tx = conn.BeginTransaction();
+
+            var existingKeys = new HashSet<string>(StringComparer.Ordinal);
+            using (var q = conn.CreateCommand())
+            {
+                q.Transaction = tx;
+                q.CommandText = "SELECT Key FROM Invitations;";
+                using var r = q.ExecuteReader();
+                while (r.Read()) existingKeys.Add(r.GetString(0));
+            }
+
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+                INSERT INTO Invitations (Key, Direction, PersonName, ProfileUrl, SentAtRaw, SentTicks, Message, Status)
+                VALUES ($key, $dir, $name, $url, $sent, $ticks, $msg, 0)
+                ON CONFLICT(Key) DO UPDATE SET
+                    PersonName = excluded.PersonName,
+                    ProfileUrl = excluded.ProfileUrl,
+                    SentAtRaw = excluded.SentAtRaw,
+                    SentTicks = excluded.SentTicks,
+                    Message = excluded.Message;
+            ";
+
+            var pKey = cmd.Parameters.Add("$key", SqliteType.Text);
+            var pDir = cmd.Parameters.Add("$dir", SqliteType.Text);
+            var pName = cmd.Parameters.Add("$name", SqliteType.Text);
+            var pUrl = cmd.Parameters.Add("$url", SqliteType.Text);
+            var pSent = cmd.Parameters.Add("$sent", SqliteType.Text);
+            var pTicks = cmd.Parameters.Add("$ticks", SqliteType.Integer);
+            var pMsg = cmd.Parameters.Add("$msg", SqliteType.Text);
+
+            foreach (var inv in parsed)
+            {
+                ct.ThrowIfCancellationRequested();
+                pKey.Value = inv.Key;
+                pDir.Value = inv.Direction;
+                pName.Value = inv.PersonName;
+                pUrl.Value = inv.ProfileUrl;
+                pSent.Value = inv.SentAtRaw;
+                pTicks.Value = inv.SentTicks;
+                pMsg.Value = inv.Message;
+                cmd.ExecuteNonQuery();
+                if (existingKeys.Contains(inv.Key)) updated++; else added++;
+            }
+
+            tx.Commit();
+            return (added, updated);
+        }, ct);
+
+    public Task<List<InvitationItem>> LoadInvitationsAsync(CancellationToken ct = default) =>
+        Task.Run(() =>
+        {
+            var connectedSlugs = new HashSet<string>(StringComparer.Ordinal);
+            var list = new List<InvitationItem>();
+            using var conn = OpenConnection();
+
+            using (var cCmd = conn.CreateCommand())
+            {
+                cCmd.CommandText = "SELECT Url FROM Connections WHERE Status != 4 AND TRIM(Url) != '';";
+                using var cr = cCmd.ExecuteReader();
+                while (cr.Read())
+                {
+                    string slug = CsvService.NormalizeProfileSlug(cr.GetString(0));
+                    if (!string.IsNullOrEmpty(slug)) connectedSlugs.Add(slug);
+                }
+            }
+
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+                SELECT Key, Direction, PersonName, ProfileUrl, SentAtRaw, SentTicks, Message, Status
+                FROM Invitations
+                ORDER BY SentTicks DESC;
+            ";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                ct.ThrowIfCancellationRequested();
+                string url = reader.GetString(3);
+                string slug = CsvService.NormalizeProfileSlug(url);
+                list.Add(new InvitationItem
+                {
+                    Key = reader.GetString(0),
+                    Direction = reader.GetString(1),
+                    PersonName = reader.GetString(2),
+                    ProfileUrl = url,
+                    SentAtRaw = reader.GetString(4),
+                    SentTicks = reader.GetInt64(5),
+                    Message = reader.GetString(6),
+                    Status = (InvitationStatus)reader.GetInt32(7),
+                    IsConnected = !string.IsNullOrEmpty(slug) && connectedSlugs.Contains(slug)
+                });
+            }
+            return list;
+        }, ct);
+
+    public Task UpdateInvitationStatusAsync(IEnumerable<string> keys, InvitationStatus status, CancellationToken ct = default)
+    {
+        var keyList = keys.ToList();
+        return RunWriteAsync(() =>
+        {
+            if (keyList.Count == 0) return;
+            using var conn = OpenConnection();
+            using var tx = conn.BeginTransaction();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "UPDATE Invitations SET Status = $st WHERE Key = $key;";
+            var pSt = cmd.Parameters.Add("$st", SqliteType.Integer);
+            var pKey = cmd.Parameters.Add("$key", SqliteType.Text);
+            pSt.Value = (int)status;
+            foreach (var k in keyList)
+            {
+                ct.ThrowIfCancellationRequested();
+                pKey.Value = k;
+                cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }, ct);
     }
 
     private T RunWrite<T>(Func<T> work)
