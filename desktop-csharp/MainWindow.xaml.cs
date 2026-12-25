@@ -1247,10 +1247,33 @@ public partial class MainWindow : Window
         }
     }
 
+    private static void SetItemsSourcePreservingSort(DataGrid grid, System.Collections.IEnumerable source)
+    {
+        var sortDescs = grid.Items.SortDescriptions.ToList();
+        var colDirs = grid.Columns.Where(c => c.SortDirection != null).Select(c => (c, c.SortDirection)).ToList();
+        var sv = FindVisualChild<ScrollViewer>(grid);
+        double vOffset = sv?.VerticalOffset ?? 0;
+
+        grid.ItemsSource = source;
+
+        if (sortDescs.Count > 0)
+        {
+            using (grid.Items.DeferRefresh())
+            {
+                grid.Items.SortDescriptions.Clear();
+                foreach (var sd in sortDescs) grid.Items.SortDescriptions.Add(sd);
+            }
+            foreach (var (col, dir) in colDirs) col.SortDirection = dir;
+        }
+
+        if (sv != null && vOffset > 0)
+            sv.ScrollToVerticalOffset(vOffset);
+    }
+
     private void ApplyFilterResultToUi(FilterResult result)
     {
         _filteredItems = result.Filtered;
-        GridConnections.ItemsSource = _filteredItems;
+        SetItemsSourcePreservingSort(GridConnections, _filteredItems);
 
         StatActive.Text = result.Active.ToString("N0");
         StatRemoved.Text = result.Removed.ToString("N0");
@@ -1472,7 +1495,7 @@ public partial class MainWindow : Window
         }
 
         _filteredInvitations = seq.ToList();
-        GridInvitations.ItemsSource = _filteredInvitations;
+        SetItemsSourcePreservingSort(GridInvitations, _filteredInvitations);
         StatFiltered.Text = _filteredInvitations.Count.ToString("N0");
         ChkInvSelectAll.IsChecked = false;
     }
@@ -1804,7 +1827,7 @@ public partial class MainWindow : Window
         }
 
         int maxBatch = ParseClampedInt(TxtQueueLimit, 25, 1, 100);
-        var checkedInvs = _filteredInvitations.Where(x => x.IsSelected && x.IsOutgoing && x.Status == InvitationStatus.Pending).Take(maxBatch).ToList();
+        var checkedInvs = GridInvitations.Items.OfType<InvitationItem>().Where(x => x.IsSelected && x.IsOutgoing && x.Status == InvitationStatus.Pending).Take(maxBatch).ToList();
         if (checkedInvs.Count == 0)
             checkedInvs = GridInvitations.SelectedItems.OfType<InvitationItem>().Where(x => x.IsOutgoing && x.Status == InvitationStatus.Pending).Take(maxBatch).ToList();
 
