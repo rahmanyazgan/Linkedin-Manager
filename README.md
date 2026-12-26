@@ -40,8 +40,8 @@ On binlerce LinkedIn bağlantınızı yerel **SQLite** veritabanı üzerinde hı
 - Windows 10 / 11, [.NET 10 SDK](https://dotnet.microsoft.com/), Microsoft Edge WebView2 Runtime
 
 ```powershell
-git clone https://github.com/rahmanyazgan/linkedin-manager.git
-cd linkedin-manager\desktop-csharp
+git clone https://github.com/rahmanyazgan/Linkedin-Manager.git
+cd Linkedin-Manager\desktop-csharp
 
 # Geliştirme / hızlı derleme
 dotnet build .\LinkedInManager.csproj -c Release

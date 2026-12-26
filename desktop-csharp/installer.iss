@@ -1,7 +1,7 @@
 #define MyAppName "LinkedIn Manager"
 #define MyAppVersion "1.0.0"
 #define MyAppPublisher "Rahman Yazgan"
-#define MyAppURL "https://github.com/rahmanyazgan/linkedin-manager"
+#define MyAppURL "https://github.com/rahmanyazgan/Linkedin-Manager"
 #define MyAppExeName "LinkedInManager.exe"
 
 [Setup]

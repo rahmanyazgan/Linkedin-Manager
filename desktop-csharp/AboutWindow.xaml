@@ -23,8 +23,8 @@
                     <TextBlock Text="v1.0.0" FontSize="12" Foreground="#6B7280" HorizontalAlignment="Center" Margin="0,2,0,10"/>
                     <TextBlock x:Name="TxtAboutDesc" TextWrapping="Wrap" TextAlignment="Center" FontSize="12.5" Foreground="#374151" Margin="0,0,0,12"/>
                     <TextBlock HorizontalAlignment="Center" FontSize="12.5">
-                        <Hyperlink NavigateUri="https://github.com/rahmanyazgan/linkedin-manager" RequestNavigate="Hyperlink_RequestNavigate">
-                            github.com/rahmanyazgan/linkedin-manager
+                        <Hyperlink NavigateUri="https://github.com/rahmanyazgan/Linkedin-Manager" RequestNavigate="Hyperlink_RequestNavigate">
+                            github.com/rahmanyazgan/Linkedin-Manager
                         </Hyperlink>
                     </TextBlock>
                 </StackPanel>
